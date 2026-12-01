@@ -492,6 +492,37 @@ func TestBulkDeleteLooks_AllInUseOrMissing_DeletesNothing(t *testing.T) {
 	}
 }
 
+func TestBulkDeleteLooks_DuplicateIDs_CountedOnce(t *testing.T) {
+	c, resolver, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+
+	projectID, fixtureID := seedDeletePolicyFixture(t, c)
+	lookA := createDeletePolicyLook(t, c, projectID, fixtureID, "A")
+
+	var del struct {
+		BulkDeleteLooks struct {
+			DeletedCount int      `json:"deletedCount"`
+			DeletedIds   []string `json:"deletedIds"`
+		} `json:"bulkDeleteLooks"`
+	}
+	if err := c.Post(`mutation($ids: [ID!]!) { bulkDeleteLooks(lookIds: $ids) { deletedCount deletedIds } }`,
+		&del, client.Var("ids", []string{lookA, lookA})); err != nil {
+		t.Fatalf("bulkDeleteLooks: %v", err)
+	}
+	if del.BulkDeleteLooks.DeletedCount != 1 {
+		t.Errorf("deletedCount = %d, want 1 (one look listed twice)", del.BulkDeleteLooks.DeletedCount)
+	}
+	if len(del.BulkDeleteLooks.DeletedIds) != 1 || del.BulkDeleteLooks.DeletedIds[0] != lookA {
+		t.Errorf("deletedIds = %v, want [%s]", del.BulkDeleteLooks.DeletedIds, lookA)
+	}
+	if n := countRows(t, resolver.db, "looks", "id = ?", lookA); n != 0 {
+		t.Errorf("look A: got %d rows, want 0", n)
+	}
+	if n := countRows(t, resolver.db, "operations", "entity_id = ? AND operation_type = ?", lookA, "DELETE"); n != 1 {
+		t.Errorf("DELETE undo operations for look A: got %d, want 1", n)
+	}
+}
+
 // deleteUserScenario holds the IDs seeded by seedDeleteUserScenario.
 type deleteUserScenario struct {
 	userID, otherUserID                    string

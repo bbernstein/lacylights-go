@@ -291,6 +291,31 @@ func TestEffectRepository_Restore_CapturedRowsSharingAPairAreAllRestored(t *test
 	assertNoOrphans(t, db)
 }
 
+// A captured membership whose ID now belongs to a row for a different
+// (effect, fixture) is skipped, and so are its captured channels: they must
+// not be attached to the unrelated row.
+func TestEffectRepository_RestoreEffectMemberships_ChannelsOfCollidingMembershipAreSkipped(t *testing.T) {
+	db := newCascadeTestDB(t)
+	ctx := context.Background()
+	seedRestoreGraph(t, db)
+	// ef1 already exists, but links e2 to fb, not the captured (e, fa).
+	mustCreate(t, db, &models.EffectFixture{ID: "ef1", EffectID: "e2", FixtureID: "fb"})
+
+	if err := NewEffectRepository(db).RestoreEffectMemberships(ctx,
+		[]models.EffectFixture{{ID: "ef1", EffectID: "e", FixtureID: "fa"}},
+		[]models.EffectChannel{{ID: "ec1", EffectFixtureID: "ef1", AmplitudeScale: restoreFloat(0.5)}},
+	); err != nil {
+		t.Fatalf("RestoreEffectMemberships: %v", err)
+	}
+	if n := countWhere(t, db, "effect_fixtures", "effect_id = ? AND fixture_id = ?", "e", "fa"); n != 0 {
+		t.Errorf("effect_fixtures for (e, fa): got %d, want 0 (captured ID taken)", n)
+	}
+	if n := countWhere(t, db, "effect_channels", "id = ?", "ec1"); n != 0 {
+		t.Errorf("ec1 attached to the unrelated membership ef1: got %d rows, want 0", n)
+	}
+	assertNoOrphans(t, db)
+}
+
 func TestEffectRepository_Restore_EmptyInputIsNoOp(t *testing.T) {
 	// A database with NO tables: any query would fail with "no such table",
 	// so a nil error proves the empty-input path never touches the DB.

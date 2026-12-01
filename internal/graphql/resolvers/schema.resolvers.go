@@ -2348,11 +2348,14 @@ func (r *mutationResolver) BulkDeleteLooks(ctx context.Context, lookIds []string
 
 	// Delete the looks
 	var deletedIds []string
+	handled := make(map[string]bool, len(lookIds))
 	for _, id := range lookIds {
-		// IDs that did not resolve to a look are not reported as deleted.
-		if _, found := lookInfos[id]; !found {
+		// IDs that did not resolve to a look, or repeat one already
+		// handled, are not reported as deleted.
+		if _, found := lookInfos[id]; !found || handled[id] {
 			continue
 		}
+		handled[id] = true
 		// Delete the look and its fixture values in one transaction. Looks
 		// still used by cues or look board buttons are skipped untouched;
 		// any other failure is logged so it is not mistaken for "in use".

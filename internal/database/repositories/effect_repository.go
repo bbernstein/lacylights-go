@@ -478,8 +478,10 @@ func rowExists(tx *gorm.DB, model any, where string, args ...any) (bool, error) 
 // An effect_fixture is inserted only if its effect and fixture exist, no row
 // has its ID, and no row linked the same (effect_id, fixture_id) before the
 // restore began. Captured rows that share a pair are all restored, because
-// the add APIs allow several rows per pair. A channel is inserted only if its effect_fixture row exists (after the
-// fixture inserts) and no row has its ID. Empty input is a no-op that never
+// the add APIs allow several rows per pair. A channel is inserted only if its
+// effect_fixture row exists (after the fixture inserts) with the captured
+// (effect_id, fixture_id) when that row was captured too, and no row has its
+// ID. Empty input is a no-op that never
 // touches the database, so snapshots recorded before these fields existed
 // still apply.
 func (r *EffectRepository) RestoreEffectMemberships(ctx context.Context, fixtures []models.EffectFixture, channels []models.EffectChannel) error {
@@ -516,9 +518,22 @@ func (r *EffectRepository) RestoreEffectMemberships(ctx context.Context, fixture
 				return err
 			}
 		}
+		// A channel's parent must be the captured membership itself: when
+		// the captured row was skipped because its ID now belongs to a
+		// different (effect, fixture), the channel must not be attached to
+		// that unrelated row.
+		capturedPair := make(map[string]*models.EffectFixture, len(fixtures))
+		for i := range fixtures {
+			capturedPair[fixtures[i].ID] = &fixtures[i]
+		}
 		for i := range channels {
 			ec := channels[i]
-			parent, err := rowExists(tx, &models.EffectFixture{}, "id = ?", ec.EffectFixtureID)
+			where, args := "id = ?", []any{ec.EffectFixtureID}
+			if ef, ok := capturedPair[ec.EffectFixtureID]; ok {
+				where = "id = ? AND effect_id = ? AND fixture_id = ?"
+				args = append(args, ef.EffectID, ef.FixtureID)
+			}
+			parent, err := rowExists(tx, &models.EffectFixture{}, where, args...)
 			if err != nil {
 				return err
 			}

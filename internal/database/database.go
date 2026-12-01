@@ -107,6 +107,14 @@ func Close() error {
 // concurrent readers during writes, with every commit durable on power loss.
 // busy_timeout(5000) waits up to 5s on a locked database instead of failing.
 // Foreign key enforcement is intentionally NOT enabled here (FK2).
+//
+// A DATABASE_URL that already has query params (for example
+// `file:./x.db?cache=shared`) keeps them: the pragmas are appended with `&`
+// instead of starting a second, malformed `?` query.
 func buildDSN(dbPath string) string {
-	return dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	sep := "?"
+	if strings.Contains(dbPath, "?") {
+		sep = "&"
+	}
+	return dbPath + sep + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
 }

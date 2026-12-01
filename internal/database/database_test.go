@@ -209,6 +209,17 @@ func TestBuildDSN_UsesPragmaSyntax(t *testing.T) {
 	}
 }
 
+func TestBuildDSN_ExistingQueryParamsKept(t *testing.T) {
+	got := buildDSN("./x.db?cache=shared")
+	want := "./x.db?cache=shared&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	if got != want {
+		t.Fatalf("buildDSN = %q, want %q", got, want)
+	}
+	if strings.Count(got, "?") != 1 {
+		t.Errorf("DSN must have exactly one '?': %s", got)
+	}
+}
+
 // TestConnect_FileDB_AppliesPragmas opens a real file database and reads the
 // pragmas back. Only journal_mode distinguishes the new DSN from the old
 // (ignored) mattn-style params: synchronous=2 and busy_timeout=5000 are what
