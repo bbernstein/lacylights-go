@@ -164,7 +164,13 @@ func runSchemaMigrations(db *gorm.DB) error {
 	// Auto-migrate database schema
 	log.Println("Running database migrations...")
 
-	// Tables without FOREIGN KEY constraints in the database can be migrated normally
+	// These tables are AutoMigrated on every boot. Some of them (projects,
+	// project_users, preview_sessions, operations, operation_pointers,
+	// user_groups) carry canonical foreign keys once EnforceForeignKeys has
+	// rebuilt them. Those are written as named CONSTRAINT clauses, which the
+	// migrator parses correctly (see
+	// TestNormalizeForeignKeys_AutoMigrateAfterwardIsNoOp); the parse bug
+	// below is about the unnamed FOREIGN KEY clauses of the older schema.
 	if err := db.AutoMigrate(
 		&models.User{},
 		&models.Project{},

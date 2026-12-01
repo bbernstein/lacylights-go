@@ -50,10 +50,12 @@ type ForeignKeyReport struct {
 const BackupDirName = "backups"
 
 // KeepBackups is how many pre-enforcement backups of one database are kept.
-// After a new backup is written, older ones beyond this count are deleted.
+// After a boot that wrote a new backup commits its changes, older ones beyond
+// this count are deleted.
 const KeepBackups = 3
 
-// removeOldBackup deletes a backup beyond KeepBackups. It is a variable so
+// removeOldBackup deletes a backup (one beyond KeepBackups, or the unused
+// backup of a boot that rolled back). It is a variable so
 // that a test can make the deletion fail.
 var removeOldBackup = os.Remove
 
@@ -84,8 +86,10 @@ func VacuumInto(db *gorm.DB, destPath string) error {
 //
 // When this run will change data (a table rebuild, or violating rows it can
 // delete or NULL), it first writes a new VACUUM INTO backup to the backups
-// folder next to the database, even when older backups exist, and then
-// keeps only the newest KeepBackups of them. No backup is taken when the
+// folder next to the database, even when older backups exist. After the
+// transaction commits it keeps only the newest KeepBackups of them; if the
+// transaction rolls back, nothing changed, so the new backup is removed and
+// older ones are left alone. No backup is taken when the
 // database is in memory or when nothing will change (for example, only
 // unrepairable violations are left). Then, in one transaction, it
 // normalizes the schema, deletes or NULLs violating rows, and writes the
@@ -160,7 +164,16 @@ func EnforceForeignKeys(db *gorm.DB, dbPath string, opts EnforceOptions) (Foreig
 		return nil
 	})
 	if err != nil {
+		// The transaction rolled back, so the database still matches the
+		// backup just written. Remove that copy, and prune nothing, so a
+		// boot that fails the same way every time neither fills the disk
+		// nor pushes older backups out of the newest-KeepBackups window.
+		discardBackup(report.BackupPath)
+		report.BackupPath = ""
 		return report, err
+	}
+	if report.BackupPath != "" {
+		pruneBackups(dbPath, report.BackupPath)
 	}
 
 	report.RebuiltTables = rebuilt
@@ -204,9 +217,8 @@ func anyRepairable(db *gorm.DB, violations []violationGroup) (bool, error) {
 // backupBeforeEnforcing writes a new pre-enforcement backup to
 // BackupDir(dbPath) and returns its path, or "" for an in-memory database.
 // The copy is written to <dest>.partial, synced, and renamed, so a crash
-// never leaves a file that looks like a finished backup. Afterwards only the
-// newest KeepBackups backups are kept; a failure to delete an older one is
-// logged and does not fail the backup.
+// never leaves a file that looks like a finished backup. It does not prune:
+// EnforceForeignKeys prunes older backups only after its transaction commits.
 func backupBeforeEnforcing(db *gorm.DB, dbPath string, opts EnforceOptions) (string, error) {
 	inMemory, err := IsInMemory(db)
 	if err != nil {
@@ -248,9 +260,20 @@ func backupBeforeEnforcing(db *gorm.DB, dbPath string, opts EnforceOptions) (str
 		return "", err
 	}
 	log.Printf("Foreign keys: backup written to %s", dest)
-
-	pruneBackups(dbPath, dest)
 	return dest, nil
+}
+
+// discardBackup removes the backup of a boot whose transaction rolled back.
+// A failure is only logged: the extra copy is harmless.
+func discardBackup(path string) {
+	if path == "" {
+		return
+	}
+	if err := removeOldBackup(path); err != nil {
+		log.Printf("Foreign keys: could not remove unused backup %s: %v", path, err)
+		return
+	}
+	log.Printf("Foreign keys: removed unused backup %s (nothing was changed)", path)
 }
 
 // pruneBackups keeps the backup just written (keep) and the newest

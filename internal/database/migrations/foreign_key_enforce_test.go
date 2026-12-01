@@ -823,3 +823,59 @@ func TestCleanupForeignKeyViolations_UnknownReferenceKeepsParent(t *testing.T) {
 	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM looks WHERE id = 'l-used'"))
 	assert.Zero(t, queryCount(t, db, "SELECT count(*) FROM looks WHERE id = 'l-free'"))
 }
+
+// seedRollbackOnCleanup makes EnforceForeignKeys write a backup and then roll
+// back: a rebuild is needed, and a trigger blocks the orphan's cleanup delete.
+func seedRollbackOnCleanup(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	execAll(t, db,
+		"INSERT INTO instance_channels (id, fixture_id, `offset`, name) VALUES ('ic-orphan', 'no-such-fixture', 0, 'Dimmer')",
+		"CREATE TRIGGER block_ic BEFORE DELETE ON instance_channels BEGIN SELECT RAISE(ABORT,'blocked'); END",
+	)
+}
+
+// A boot whose transaction rolls back changed nothing: its backup is removed
+// and no older backup is pruned, so a boot that fails the same way every
+// time neither fills the disk nor pushes older backups out.
+func TestEnforceForeignKeys_RollbackRemovesNewBackupAndPrunesNothing(t *testing.T) {
+	db, path := openEnforceFileDB(t)
+	seedRollbackOnCleanup(t, db)
+	dir := filepath.Join(filepath.Dir(path), "backups")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	var old []string
+	for _, ts := range []string{"20200101T000000Z", "20210101T000000Z", "20220101T000000Z"} {
+		f := filepath.Join(dir, "lacylights.db.pre-fk-"+ts+".bak")
+		require.NoError(t, os.WriteFile(f, []byte("x"), 0o600))
+		old = append(old, f)
+	}
+	logs := captureLog(t)
+
+	for boot := 0; boot < 2; boot++ {
+		report, err := EnforceForeignKeys(db, path, enforceOpts())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "blocked")
+		assert.False(t, report.Enforce)
+		assert.Empty(t, report.BackupPath)
+		assert.NoFileExists(t, enforceBackup(path))
+		assert.Equal(t, old, preFKFiles(t, path))
+	}
+	assert.Contains(t, logs.String(), "Foreign keys: removed unused backup "+enforceBackup(path)+" (nothing was changed)")
+	assert.NotContains(t, logs.String(), "removed old backup")
+}
+
+// Failing to remove the unused backup of a rolled-back boot is only logged;
+// the transaction's own error is returned.
+func TestEnforceForeignKeys_RollbackBackupRemovalFailureIsLoggedOnly(t *testing.T) {
+	db, path := openEnforceFileDB(t)
+	seedRollbackOnCleanup(t, db)
+	prev := removeOldBackup
+	removeOldBackup = func(string) error { return errors.New("read-only") }
+	t.Cleanup(func() { removeOldBackup = prev })
+	logs := captureLog(t)
+
+	report, err := EnforceForeignKeys(db, path, enforceOpts())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "blocked")
+	assert.Empty(t, report.BackupPath)
+	assert.Contains(t, logs.String(), "Foreign keys: could not remove unused backup "+enforceBackup(path)+": read-only")
+}

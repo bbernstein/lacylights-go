@@ -948,7 +948,10 @@ func TestCache_SetIfNotInvalidatedSince_SetsWhenInvalidationBeforeStart(t *testi
 	defer cache.Stop()
 
 	cache.DeleteByUserID("u1")
-	since := time.Now()
+	// One nanosecond later than now, so a clock whose two back-to-back
+	// readings tie (coarse ticks) still puts the start after the
+	// invalidation. A tie itself is refused, which is the safe side.
+	since := time.Now().Add(time.Nanosecond)
 
 	ok := cache.SetIfNotInvalidatedSince("h", &CachedSession{
 		UserID:    "u1",
