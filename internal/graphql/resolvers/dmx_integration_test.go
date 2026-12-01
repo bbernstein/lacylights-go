@@ -57,6 +57,10 @@ func testSetup(t *testing.T) (*client.Client, *Resolver, func()) {
 		&models.GroupInvitation{},
 		&models.FixtureGroup{},
 		&models.FixtureGroupMember{},
+		&models.Effect{},
+		&models.EffectFixture{},
+		&models.EffectChannel{},
+		&models.CueEffect{},
 	)
 	if err != nil {
 		t.Fatalf("Failed to migrate database: %v", err)

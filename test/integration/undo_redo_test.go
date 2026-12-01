@@ -48,6 +48,8 @@ func setupUndoTestDB(t *testing.T) (*gorm.DB, func()) {
 		&models.CueEffect{},
 		&models.FixtureGroup{},
 		&models.FixtureGroupMember{},
+		&models.PreviewSession{},
+		&models.ProjectUser{},
 	)
 	if err != nil {
 		t.Fatalf("Failed to migrate database: %v", err)

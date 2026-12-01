@@ -54,20 +54,30 @@ func (r *CueListRepository) Update(ctx context.Context, cueList *models.CueList)
 	return r.db.WithContext(ctx).Save(cueList).Error
 }
 
-// Delete removes the cue list and its cues in one transaction. SQLite foreign
-// keys are off and the CueList.Cues association has no delete constraint
-// (GORM does not delete has-many children on Delete unless they are
-// Select-ed), so nothing else cascades; the undo service calls this
-// directly, and leftover cues would collide on cues.id when a snapshot
-// recreates the list (go#119).
-// cue_effects rows are not removed here (tracked in #121).
+// Delete removes the cue list, its cues and their cue_effects rows in one
+// transaction, children first. SQLite foreign keys are off and the
+// CueList.Cues association has no delete constraint (GORM does not delete
+// has-many children on Delete unless they are Select-ed), so nothing else
+// cascades; the undo service calls this directly, and leftover cues would
+// collide on cues.id when a snapshot recreates the list (go#119). Leftover
+// cue_effects rows would be orphans (go#121).
 func (r *CueListRepository) Delete(ctx context.Context, id string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := deleteCueEffectsOfCueList(tx, id); err != nil {
+			return err
+		}
 		if err := tx.Delete(&models.Cue{}, "cue_list_id = ?", id).Error; err != nil {
 			return err
 		}
 		return tx.Delete(&models.CueList{}, "id = ?", id).Error
 	})
+}
+
+// deleteCueEffectsOfCueList removes the cue_effects rows of every cue in the
+// cue list.
+func deleteCueEffectsOfCueList(tx *gorm.DB, cueListID string) error {
+	return tx.Delete(&models.CueEffect{},
+		"cue_id IN (SELECT id FROM cues WHERE cue_list_id = ?)", cueListID).Error
 }
 
 // GetCues returns all cues in a cue list.
@@ -126,14 +136,26 @@ func (r *CueRepository) Update(ctx context.Context, cue *models.Cue) error {
 	return r.db.WithContext(ctx).Save(cue).Error
 }
 
-// Delete deletes a cue by ID.
+// Delete deletes a cue by ID and its cue_effects rows in one transaction
+// (go#121: foreign keys are off, so nothing cascades on its own).
 func (r *CueRepository) Delete(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Delete(&models.Cue{}, "id = ?", id).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&models.CueEffect{}, "cue_id = ?", id).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&models.Cue{}, "id = ?", id).Error
+	})
 }
 
-// DeleteByCueListID deletes all cues in a cue list.
+// DeleteByCueListID deletes all cues in a cue list and their cue_effects
+// rows in one transaction. The cue list row itself is kept.
 func (r *CueRepository) DeleteByCueListID(ctx context.Context, cueListID string) error {
-	return r.db.WithContext(ctx).Delete(&models.Cue{}, "cue_list_id = ?", cueListID).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := deleteCueEffectsOfCueList(tx, cueListID); err != nil {
+			return err
+		}
+		return tx.Delete(&models.Cue{}, "cue_list_id = ?", cueListID).Error
+	})
 }
 
 // FindByCueListID returns all cues in a cue list ordered by cue number.

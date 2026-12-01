@@ -3,6 +3,7 @@ package database
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -192,5 +193,76 @@ func TestConfig_Fields(t *testing.T) {
 	}
 	if !cfg.Debug {
 		t.Error("Debug should be true")
+	}
+}
+
+func TestBuildDSN_UsesPragmaSyntax(t *testing.T) {
+	got := buildDSN("/data/lacylights.db")
+	want := "/data/lacylights.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	if got != want {
+		t.Fatalf("buildDSN = %q, want %q", got, want)
+	}
+	for _, dead := range []string{"_journal_mode=", "_synchronous=", "_busy_timeout=", "foreign_keys"} {
+		if strings.Contains(got, dead) {
+			t.Errorf("DSN must not contain %q: %s", dead, got)
+		}
+	}
+}
+
+func TestBuildDSN_ExistingQueryParamsKept(t *testing.T) {
+	got := buildDSN("./x.db?cache=shared")
+	want := "./x.db?cache=shared&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	if got != want {
+		t.Fatalf("buildDSN = %q, want %q", got, want)
+	}
+	if strings.Count(got, "?") != 1 {
+		t.Errorf("DSN must have exactly one '?': %s", got)
+	}
+}
+
+// TestConnect_FileDB_AppliesPragmas opens a real file database and reads the
+// pragmas back. Only journal_mode distinguishes the new DSN from the old
+// (ignored) mattn-style params: synchronous=2 and busy_timeout=5000 are what
+// glebarez/sqlite reports even without DSN params, so those assertions are
+// regression guards and TestBuildDSN_UsesPragmaSyntax pins the DSN itself.
+func TestConnect_FileDB_AppliesPragmas(t *testing.T) {
+	DB = nil
+	path := filepath.Join(t.TempDir(), "pragmas.db")
+	db, err := Connect(Config{URL: "file:" + path, MaxIdleConn: 1, MaxOpenConn: 1})
+	if err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	t.Cleanup(func() { _ = Close() })
+
+	var journalMode string
+	if err := db.Raw("PRAGMA journal_mode").Scan(&journalMode).Error; err != nil {
+		t.Fatalf("PRAGMA journal_mode failed: %v", err)
+	}
+	if journalMode != "wal" {
+		t.Errorf("journal_mode = %q, want %q", journalMode, "wal")
+	}
+
+	var synchronous int
+	if err := db.Raw("PRAGMA synchronous").Scan(&synchronous).Error; err != nil {
+		t.Fatalf("PRAGMA synchronous failed: %v", err)
+	}
+	if synchronous != 2 {
+		t.Errorf("synchronous = %d, want 2 (FULL)", synchronous)
+	}
+
+	var busyTimeout int
+	if err := db.Raw("PRAGMA busy_timeout").Scan(&busyTimeout).Error; err != nil {
+		t.Fatalf("PRAGMA busy_timeout failed: %v", err)
+	}
+	if busyTimeout != 5000 {
+		t.Errorf("busy_timeout = %d, want 5000", busyTimeout)
+	}
+
+	var foreignKeys int
+	if err := db.Raw("PRAGMA foreign_keys").Scan(&foreignKeys).Error; err != nil {
+		t.Fatalf("PRAGMA foreign_keys failed: %v", err)
+	}
+	if foreignKeys != 0 {
+		t.Errorf("foreign_keys = %d, want 0 (FK enforcement is not enabled in FK1)", foreignKeys)
 	}
 }

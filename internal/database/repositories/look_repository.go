@@ -3,11 +3,30 @@ package repositories
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/bbernstein/lacylights-go/internal/database/models"
 	"github.com/lucsky/cuid"
 	"gorm.io/gorm"
 )
+
+// ErrLookInUse is matched (via errors.Is) by every *LookInUseError.
+var ErrLookInUse = errors.New("look is in use")
+
+// LookInUseError reports that a look cannot be deleted because cues or look
+// board buttons (in any project) still reference it.
+type LookInUseError struct {
+	CueCount    int64
+	ButtonCount int64
+}
+
+// Error returns the user-facing message naming both reference counts.
+func (e *LookInUseError) Error() string {
+	return fmt.Sprintf("Look is used by %d cue(s) and %d look board button(s)", e.CueCount, e.ButtonCount)
+}
+
+// Is reports whether target is ErrLookInUse.
+func (e *LookInUseError) Is(target error) bool { return target == ErrLookInUse }
 
 // LookRepository handles look data access.
 type LookRepository struct {
@@ -76,9 +95,26 @@ func (r *LookRepository) Update(ctx context.Context, look *models.Look) error {
 	return r.db.WithContext(ctx).Save(look).Error
 }
 
-// Delete deletes a look by ID.
+// Delete deletes a look and its fixture values in one transaction. If any cue
+// or look board button (in any project) still references the look, nothing is
+// deleted and a *LookInUseError (matching ErrLookInUse) is returned.
 func (r *LookRepository) Delete(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Delete(&models.Look{}, "id = ?", id).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var cueCount, buttonCount int64
+		if err := tx.Model(&models.Cue{}).Where("look_id = ?", id).Count(&cueCount).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.LookBoardButton{}).Where("look_id = ?", id).Count(&buttonCount).Error; err != nil {
+			return err
+		}
+		if cueCount > 0 || buttonCount > 0 {
+			return &LookInUseError{CueCount: cueCount, ButtonCount: buttonCount}
+		}
+		if err := tx.Where("look_id = ?", id).Delete(&models.FixtureValue{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&models.Look{}, "id = ?", id).Error
+	})
 }
 
 // GetFixtureValues returns all fixture values for a look.

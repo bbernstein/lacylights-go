@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/lucsky/cuid"
@@ -374,17 +375,89 @@ func (r *Resolver) updateUser(ctx context.Context, id string, input generated.Up
 	return &user, nil
 }
 
+// userOwnedModels are the rows that belong to a single user through their
+// user_id column and are removed together with that user.
+var userOwnedModels = []any{
+	&models.Session{},
+	&models.UserCredential{},
+	&models.UserOAuth{},
+	&models.VerificationToken{},
+	&models.UserGroupMember{},
+	&models.ProjectUser{},
+	&models.PreviewSession{},
+}
+
 // deleteUser deletes a user (admin only).
+//
+// The user's groups and their projects are kept: groups the user owned lose
+// their owner (owner_id NULL), and the user's personal group is also renamed
+// to "<name> (deleted user <id>)" so the UNIQUE group name is free when the
+// same email registers again. Rows that belong to the user (sessions,
+// credentials, OAuth links, verification tokens, group memberships, project
+// memberships, preview sessions) and invitations the user sent are deleted;
+// devices that name the user as default user or approver keep existing with
+// those columns set to NULL. Everything happens in one transaction. Cached
+// sessions are dropped after commit.
 func (r *Resolver) deleteUser(ctx context.Context, id string) (bool, error) {
 	if err := r.requireAdmin(ctx); err != nil {
 		return false, err
 	}
 
-	result := r.db.WithContext(ctx).Delete(&models.User{}, "id = ?", id)
-	if result.Error != nil {
-		return false, result.Error
+	deleted := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var n int64
+		if err := tx.Model(&models.User{}).Where("id = ?", id).Count(&n).Error; err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+
+		for _, m := range userOwnedModels {
+			if err := tx.Where("user_id = ?", id).Delete(m).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Where("invited_by_id = ?", id).Delete(&models.GroupInvitation{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.Device{}).Where("default_user_id = ?", id).
+			Update("default_user_id", nil).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.Device{}).Where("approved_by = ?", id).
+			Update("approved_by", nil).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.UserGroup{}).Where("owner_id = ? AND is_personal = ?", id, true).
+			Updates(map[string]any{
+				"name":     gorm.Expr("name || ' (deleted user ' || ? || ')'", id),
+				"owner_id": nil,
+			}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.UserGroup{}).Where("owner_id = ?", id).
+			Update("owner_id", nil).Error; err != nil {
+			return err
+		}
+
+		result := tx.Delete(&models.User{}, "id = ?", id)
+		if result.Error != nil {
+			return result.Error
+		}
+		deleted = result.RowsAffected > 0
+		return nil
+	})
+	if err != nil {
+		return false, err
 	}
-	return result.RowsAffected > 0, nil
+
+	if deleted && r.AuthService != nil {
+		if err := r.AuthService.LogoutAll(ctx, id); err != nil {
+			log.Printf("Warning: deleteUser %s: dropping cached sessions failed: %v", id, err)
+		}
+	}
+	return deleted, nil
 }
 
 // Group operations
@@ -522,16 +595,43 @@ func (r *Resolver) updateUserGroup(ctx context.Context, id string, input generat
 }
 
 // deleteUserGroup deletes a group (admin only).
+//
+// A group that still owns projects (soft-deleted ones included) cannot be
+// deleted; the error names the count and nothing changes. Otherwise the
+// group's user memberships, device memberships and invitations are deleted
+// with it, in one transaction.
 func (r *Resolver) deleteUserGroup(ctx context.Context, id string) (bool, error) {
 	if err := r.requireAdmin(ctx); err != nil {
 		return false, err
 	}
 
-	result := r.db.WithContext(ctx).Delete(&models.UserGroup{}, "id = ?", id)
-	if result.Error != nil {
-		return false, result.Error
+	deleted := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var projects int64
+		if err := tx.Model(&models.Project{}).Where("group_id = ?", id).Count(&projects).Error; err != nil {
+			return err
+		}
+		if projects > 0 {
+			return fmt.Errorf("group still owns %d project(s)", projects)
+		}
+
+		for _, m := range []any{&models.UserGroupMember{}, &models.DeviceGroupMember{}, &models.GroupInvitation{}} {
+			if err := tx.Where("group_id = ?", id).Delete(m).Error; err != nil {
+				return err
+			}
+		}
+
+		result := tx.Delete(&models.UserGroup{}, "id = ?", id)
+		if result.Error != nil {
+			return result.Error
+		}
+		deleted = result.RowsAffected > 0
+		return nil
+	})
+	if err != nil {
+		return false, err
 	}
-	return result.RowsAffected > 0, nil
+	return deleted, nil
 }
 
 // removeUserFromGroup removes a user from a group (group admin or system admin).
