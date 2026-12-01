@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -541,4 +542,99 @@ func TestProjectRepository_PermanentDelete_RollsBackOnFailure(t *testing.T) {
 	if n := countWhere(t, db, "projects", "id = ?", "pp"); n != 1 {
 		t.Errorf("project pp: got %d rows, want 1", n)
 	}
+}
+
+// seedLookInUseGraph creates look lk (2 fixture_values) in p1 and an unused
+// look other (1 fixture_value), plus a second project p2 for cross-project
+// references.
+func seedLookInUseGraph(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	seedCascadeProject(t, db)
+	mustCreate(t, db,
+		&models.Project{ID: "p2", Name: "P2"},
+		&models.FixtureInstance{ID: "fa", Name: "A", DefinitionID: "d1", ProjectID: "p1", RefID: "fa"},
+		&models.FixtureInstance{ID: "fb", Name: "B", DefinitionID: "d1", ProjectID: "p1", RefID: "fb"},
+		&models.Look{ID: "lk", Name: "Look", ProjectID: "p1", RefID: "lk"},
+		&models.Look{ID: "other", Name: "Other", ProjectID: "p1", RefID: "other"},
+		&models.FixtureValue{ID: "fvA", LookID: "lk", FixtureID: "fa"},
+		&models.FixtureValue{ID: "fvB", LookID: "lk", FixtureID: "fb"},
+		&models.FixtureValue{ID: "fvO", LookID: "other", FixtureID: "fa"},
+	)
+}
+
+func TestLookRepository_Delete_InUse_ReturnsLookInUseErrorAndKeepsValues(t *testing.T) {
+	db := newCascadeTestDB(t)
+	seedLookInUseGraph(t, db)
+	mustCreate(t, db,
+		&models.CueList{ID: "L1", Name: "L1", ProjectID: "p1"},
+		&models.CueList{ID: "Lx", Name: "Cross", ProjectID: "p2"},
+		&models.Cue{ID: "c1", Name: "1", CueNumber: 1, CueListID: "L1", LookID: "lk"},
+		&models.Cue{ID: "c2", Name: "2", CueNumber: 2, CueListID: "L1", LookID: "lk"},
+		&models.Cue{ID: "cx", Name: "1", CueNumber: 1, CueListID: "Lx", LookID: "lk"},
+		&models.LookBoard{ID: "bd", Name: "Board", ProjectID: "p1", RefID: "bd"},
+		&models.LookBoardButton{ID: "bt", LookBoardID: "bd", LookID: "lk"},
+	)
+
+	err := NewLookRepository(db).Delete(context.Background(), "lk")
+	if !errors.Is(err, ErrLookInUse) {
+		t.Fatalf("Delete error = %v, want ErrLookInUse", err)
+	}
+	var inUse *LookInUseError
+	if !errors.As(err, &inUse) {
+		t.Fatalf("Delete error = %T, want *LookInUseError", err)
+	}
+	if inUse.CueCount != 3 || inUse.ButtonCount != 1 {
+		t.Errorf("counts = %d cue(s), %d button(s); want 3, 1", inUse.CueCount, inUse.ButtonCount)
+	}
+	if got, want := err.Error(), "Look is used by 3 cue(s) and 1 look board button(s)"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	if n := countWhere(t, db, "looks", "id = ?", "lk"); n != 1 {
+		t.Errorf("look lk: got %d rows, want 1", n)
+	}
+	if n := countWhere(t, db, "fixture_values", "look_id = ?", "lk"); n != 2 {
+		t.Errorf("fixture_values of lk: got %d, want 2", n)
+	}
+}
+
+func TestLookRepository_Delete_InUseByButtonOnly(t *testing.T) {
+	db := newCascadeTestDB(t)
+	seedLookInUseGraph(t, db)
+	mustCreate(t, db,
+		&models.LookBoard{ID: "bd", Name: "Board", ProjectID: "p2", RefID: "bd"},
+		&models.LookBoardButton{ID: "bt", LookBoardID: "bd", LookID: "lk"},
+	)
+
+	err := NewLookRepository(db).Delete(context.Background(), "lk")
+	if !errors.Is(err, ErrLookInUse) {
+		t.Fatalf("Delete error = %v, want ErrLookInUse", err)
+	}
+	if got, want := err.Error(), "Look is used by 0 cue(s) and 1 look board button(s)"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	if n := countWhere(t, db, "looks", "id = ?", "lk"); n != 1 {
+		t.Errorf("look lk: got %d rows, want 1", n)
+	}
+	if n := countWhere(t, db, "fixture_values", "look_id = ?", "lk"); n != 2 {
+		t.Errorf("fixture_values of lk: got %d, want 2", n)
+	}
+}
+
+func TestLookRepository_Delete_Unused_RemovesValues(t *testing.T) {
+	db := newCascadeTestDB(t)
+	seedLookInUseGraph(t, db)
+
+	if err := NewLookRepository(db).Delete(context.Background(), "lk"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if n := countWhere(t, db, "looks", "id = ?", "lk"); n != 0 {
+		t.Errorf("look lk: got %d rows, want 0", n)
+	}
+	if n := countWhere(t, db, "fixture_values", "look_id = ?", "lk"); n != 0 {
+		t.Errorf("fixture_values of lk: got %d, want 0", n)
+	}
+	if n := countWhere(t, db, "fixture_values", "look_id = ?", "other"); n != 1 {
+		t.Errorf("fixture_values of other: got %d, want 1", n)
+	}
+	assertNoOrphans(t, db)
 }

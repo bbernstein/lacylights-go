@@ -1,6 +1,7 @@
 package resolvers
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/99designs/gqlgen/client"
@@ -336,4 +337,120 @@ func TestPermanentlyDeleteProject_RemovesFixtureGroupsAndCueEffects(t *testing.T
 		}
 	}
 	assertNoOrphanRows(t, db)
+}
+
+// createDeletePolicyLook creates a look in the project with one fixture value.
+func createDeletePolicyLook(t *testing.T, c *client.Client, projectID, fixtureID, name string) string {
+	t.Helper()
+	var l struct {
+		CreateLook idResp `json:"createLook"`
+	}
+	if err := c.Post(`mutation($projectId: ID!, $fixtureId: ID!, $name: String!) {
+		createLook(input: { name: $name, projectId: $projectId, fixtureValues: [{ fixtureId: $fixtureId, channels: [{ offset: 0, value: 255 }] }] }) { id }
+	}`, &l, client.Var("projectId", projectID), client.Var("fixtureId", fixtureID), client.Var("name", name)); err != nil {
+		t.Fatalf("createLook: %v", err)
+	}
+	return l.CreateLook.ID
+}
+
+// createDeletePolicyCue creates a cue list in the project with one cue that uses lookID.
+func createDeletePolicyCue(t *testing.T, c *client.Client, projectID, lookID string) string {
+	t.Helper()
+	var cl struct {
+		CreateCueList idResp `json:"createCueList"`
+	}
+	if err := c.Post(`mutation($projectId: ID!) {
+		createCueList(input: { name: "CL", projectId: $projectId }) { id }
+	}`, &cl, client.Var("projectId", projectID)); err != nil {
+		t.Fatalf("createCueList: %v", err)
+	}
+	var cue struct {
+		CreateCue idResp `json:"createCue"`
+	}
+	if err := c.Post(`mutation($cueListId: ID!, $lookId: ID!) {
+		createCue(input: { name: "Q1", cueNumber: 1, cueListId: $cueListId, lookId: $lookId, fadeInTime: 1, fadeOutTime: 1 }) { id }
+	}`, &cue, client.Var("cueListId", cl.CreateCueList.ID), client.Var("lookId", lookID)); err != nil {
+		t.Fatalf("createCue: %v", err)
+	}
+	return cue.CreateCue.ID
+}
+
+// lookFixtureValueCount returns how many fixture values the look query reports.
+func lookFixtureValueCount(t *testing.T, c *client.Client, lookID string) int {
+	t.Helper()
+	var q struct {
+		Look *struct {
+			FixtureValues []idResp `json:"fixtureValues"`
+		} `json:"look"`
+	}
+	if err := c.Post(`query($id: ID!) { look(id: $id) { fixtureValues { id } } }`, &q, client.Var("id", lookID)); err != nil {
+		t.Fatalf("look query: %v", err)
+	}
+	if q.Look == nil {
+		t.Fatalf("look %s not found", lookID)
+	}
+	return len(q.Look.FixtureValues)
+}
+
+func TestDeleteLook_InUseByCue_ReturnsFriendlyErrorAndKeepsValues(t *testing.T) {
+	c, _, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+
+	projectID, fixtureID := seedDeletePolicyFixture(t, c)
+	lookID := createDeletePolicyLook(t, c, projectID, fixtureID, "L")
+	createDeletePolicyCue(t, c, projectID, lookID)
+
+	var del struct {
+		DeleteLook bool `json:"deleteLook"`
+	}
+	err := c.Post(`mutation($id: ID!) { deleteLook(id: $id) }`, &del, client.Var("id", lookID))
+	if err == nil {
+		t.Fatal("deleteLook succeeded on a look used by a cue; want error")
+	}
+	if !strings.Contains(err.Error(), "Look is used by 1 cue(s) and 0 look board button(s)") {
+		t.Errorf("error = %q, want it to name the cue and button counts", err.Error())
+	}
+	if strings.Contains(err.Error(), "failed to") {
+		t.Errorf("error = %q, want the friendly message unwrapped", err.Error())
+	}
+	if n := lookFixtureValueCount(t, c, lookID); n != 1 {
+		t.Errorf("fixture values after blocked delete: got %d, want 1", n)
+	}
+}
+
+func TestBulkDeleteLooks_SkipsInUseLooksWithoutEmptyingThem(t *testing.T) {
+	c, resolver, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+
+	projectID, fixtureID := seedDeletePolicyFixture(t, c)
+	lookA := createDeletePolicyLook(t, c, projectID, fixtureID, "A")
+	lookB := createDeletePolicyLook(t, c, projectID, fixtureID, "B")
+	createDeletePolicyCue(t, c, projectID, lookA)
+
+	var del struct {
+		BulkDeleteLooks struct {
+			DeletedCount int      `json:"deletedCount"`
+			DeletedIds   []string `json:"deletedIds"`
+		} `json:"bulkDeleteLooks"`
+	}
+	if err := c.Post(`mutation($ids: [ID!]!) { bulkDeleteLooks(lookIds: $ids) { deletedCount deletedIds } }`,
+		&del, client.Var("ids", []string{lookA, lookB})); err != nil {
+		t.Fatalf("bulkDeleteLooks: %v", err)
+	}
+	if del.BulkDeleteLooks.DeletedCount != 1 {
+		t.Errorf("deletedCount = %d, want 1", del.BulkDeleteLooks.DeletedCount)
+	}
+	if len(del.BulkDeleteLooks.DeletedIds) != 1 || del.BulkDeleteLooks.DeletedIds[0] != lookB {
+		t.Errorf("deletedIds = %v, want [%s]", del.BulkDeleteLooks.DeletedIds, lookB)
+	}
+	if n := lookFixtureValueCount(t, c, lookA); n != 1 {
+		t.Errorf("look A fixture values after skipped delete: got %d, want 1", n)
+	}
+	if n := countRows(t, resolver.db, "looks", "id = ?", lookB); n != 0 {
+		t.Errorf("look B: got %d rows, want 0", n)
+	}
+	if n := countRows(t, resolver.db, "fixture_values", "look_id = ?", lookB); n != 0 {
+		t.Errorf("look B fixture values: got %d, want 0", n)
+	}
+	assertNoOrphanRows(t, resolver.db)
 }

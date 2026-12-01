@@ -473,10 +473,9 @@ func (s *Service) applyLookSnapshot(ctx context.Context, snapshotJSON string, op
 	if snapshotJSON == "" {
 		// Empty snapshot means we need to delete the entity (undoing a CREATE)
 		if entityID != "" {
-			// First delete associated fixture_values
-			if err := s.lookRepo.DeleteFixtureValues(ctx, entityID); err != nil {
-				return "", fmt.Errorf("failed to delete fixture values for undo: %w", err)
-			}
+			// The repository deletes the look's fixture_values in the same
+			// transaction, and refuses (LookInUseError) while cues or look
+			// board buttons still use the look.
 			if err := s.lookRepo.Delete(ctx, entityID); err != nil {
 				return "", fmt.Errorf("failed to delete look for undo: %w", err)
 			}
@@ -492,10 +491,9 @@ func (s *Service) applyLookSnapshot(ctx context.Context, snapshotJSON string, op
 	if snapshot.Look == nil {
 		// Snapshot unmarshaled but has nil Look - delete the entity
 		if entityID != "" {
-			// First delete associated fixture_values
-			if err := s.lookRepo.DeleteFixtureValues(ctx, entityID); err != nil {
-				return "", fmt.Errorf("failed to delete fixture values for undo: %w", err)
-			}
+			// The repository deletes the look's fixture_values in the same
+			// transaction, and refuses (LookInUseError) while cues or look
+			// board buttons still use the look.
 			if err := s.lookRepo.Delete(ctx, entityID); err != nil {
 				return "", fmt.Errorf("failed to delete look for undo: %w", err)
 			}

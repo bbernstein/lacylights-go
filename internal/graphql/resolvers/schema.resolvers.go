@@ -2243,12 +2243,9 @@ func (r *mutationResolver) DeleteLook(ctx context.Context, id string) (bool, err
 	projectID := look.ProjectID
 	lookName := look.Name
 
-	// Delete fixture values first
-	if err := r.LookRepo.DeleteFixtureValues(ctx, id); err != nil {
-		return false, fmt.Errorf("failed to delete fixture values: %w", err)
-	}
-
-	// Delete the look
+	// Delete the look and its fixture values in one transaction. A look still
+	// used by cues or look board buttons is not deleted; the repository's
+	// LookInUseError message is returned to GraphQL unwrapped.
 	if err := r.LookRepo.Delete(ctx, id); err != nil {
 		return false, err
 	}
@@ -2351,12 +2348,8 @@ func (r *mutationResolver) BulkDeleteLooks(ctx context.Context, lookIds []string
 	// Delete the looks
 	var deletedIds []string
 	for _, id := range lookIds {
-		// Delete fixture values first
-		if err := r.LookRepo.DeleteFixtureValues(ctx, id); err != nil {
-			continue
-		}
-
-		// Delete the look
+		// Delete the look and its fixture values in one transaction. Looks
+		// still used by cues or look board buttons are skipped untouched.
 		if err := r.LookRepo.Delete(ctx, id); err != nil {
 			continue
 		}

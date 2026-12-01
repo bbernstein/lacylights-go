@@ -539,3 +539,108 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(data)
 }
+
+// createLookWithTwoValues creates a look in the project with fixture values
+// for two new fixtures and returns the look and the value IDs.
+func createLookWithTwoValues(t *testing.T, db *gorm.DB, projectID string) (*models.Look, []string) {
+	t.Helper()
+	look := createTestLook(t, db, projectID)
+	var ids []string
+	for i := 0; i < 2; i++ {
+		fixture := createTestFixtureInstance(t, db, projectID)
+		fv := &models.FixtureValue{ID: cuid.New(), LookID: look.ID, FixtureID: fixture.ID, Channels: "[]"}
+		if err := db.Create(fv).Error; err != nil {
+			t.Fatalf("Failed to create fixture value: %v", err)
+		}
+		ids = append(ids, fv.ID)
+	}
+	return look, ids
+}
+
+// assertLookValues checks the look exists with exactly the given fixture value IDs.
+func assertLookValues(t *testing.T, db *gorm.DB, lookID string, valueIDs []string, step string) {
+	t.Helper()
+	if n := countRows(t, db, &models.Look{}, "id = ?", lookID); n != 1 {
+		t.Fatalf("%s: look rows = %d, want 1", step, n)
+	}
+	if n := countRows(t, db, &models.FixtureValue{}, "look_id = ?", lookID); n != int64(len(valueIDs)) {
+		t.Fatalf("%s: fixture values = %d, want %d", step, n, len(valueIDs))
+	}
+	for _, id := range valueIDs {
+		if n := countRows(t, db, &models.FixtureValue{}, "id = ?", id); n != 1 {
+			t.Fatalf("%s: fixture value %s not present", step, id)
+		}
+	}
+}
+
+func TestUndoRedo_DeleteLook_ValuesRoundTrip(t *testing.T) {
+	db, cleanup := setupTestDB(t)
+	defer cleanup()
+	service := createTestService(t, db)
+	ctx := context.Background()
+	project := createTestProject(t, db)
+	look, valueIDs := createLookWithTwoValues(t, db, project.ID)
+
+	prev, err := service.CaptureLookState(ctx, look.ID)
+	if err != nil {
+		t.Fatalf("CaptureLookState: %v", err)
+	}
+	// No resolver-style pre-delete: the repository Delete removes the values.
+	if err := service.lookRepo.Delete(ctx, look.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if n := countRows(t, db, &models.FixtureValue{}, "look_id = ?", look.ID); n != 0 {
+		t.Fatalf("after delete: fixture values = %d, want 0", n)
+	}
+	if err := service.RecordOperation(ctx, project.ID, OperationTypeDelete, EntityTypeLook,
+		look.ID, "Deleted look", prev, nil, nil); err != nil {
+		t.Fatalf("RecordOperation: %v", err)
+	}
+
+	mustUndo(t, ctx, service, project.ID, "undo delete")
+	assertLookValues(t, db, look.ID, valueIDs, "undo delete")
+
+	mustRedo(t, ctx, service, project.ID, "redo delete")
+	if n := countRows(t, db, &models.Look{}, "id = ?", look.ID); n != 0 {
+		t.Fatalf("redo delete: look rows = %d, want 0", n)
+	}
+	if n := countRows(t, db, &models.FixtureValue{}, "look_id = ?", look.ID); n != 0 {
+		t.Fatalf("redo delete: fixture values = %d, want 0", n)
+	}
+
+	mustUndo(t, ctx, service, project.ID, "undo again")
+	assertLookValues(t, db, look.ID, valueIDs, "undo again")
+}
+
+func TestUndo_CreateLook_WhileInUse_FailsWithoutEmptyingLook(t *testing.T) {
+	db, cleanup := setupTestDB(t)
+	defer cleanup()
+	service := createTestService(t, db)
+	ctx := context.Background()
+	project := createTestProject(t, db)
+	look, valueIDs := createLookWithTwoValues(t, db, project.ID)
+
+	created, err := service.CaptureLookState(ctx, look.ID)
+	if err != nil {
+		t.Fatalf("CaptureLookState: %v", err)
+	}
+	if err := service.RecordOperation(ctx, project.ID, OperationTypeCreate, EntityTypeLook,
+		look.ID, "Created look", nil, created, nil); err != nil {
+		t.Fatalf("RecordOperation: %v", err)
+	}
+	// A cue starts using the look without an undo record.
+	cueList := createTestCueList(t, db, project.ID)
+	createTestCue(t, db, cueList.ID, look.ID)
+
+	result, err := service.Undo(ctx, project.ID)
+	if err == nil {
+		t.Fatal("undo of create succeeded while a cue uses the look; want error")
+	}
+	if result == nil || result.Success {
+		t.Fatalf("undo result = %+v, want unsuccessful", result)
+	}
+	if !strings.Contains(result.Message, "Look is used by 1 cue(s)") {
+		t.Errorf("undo message = %q, want it to name the cue count", result.Message)
+	}
+	assertLookValues(t, db, look.ID, valueIDs, "failed undo")
+}
