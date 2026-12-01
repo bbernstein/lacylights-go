@@ -202,15 +202,6 @@ func main() {
 	if _, err := ofl.ReclassifyLegacyImportsFromBundle(context.Background(), db); err != nil {
 		log.Printf("Warning: legacy OFL source backfill failed: %v", err)
 	}
-	// Relink or rehydrate fixture instances whose definition row is missing
-	// (older OFL replace/update deleted and re-created definitions under a
-	// new ID). Runs every start; idempotent; never blocks startup.
-	if rep, err := migrations.RepairOrphanedFixtureDefinitions(db); err != nil {
-		log.Printf("Warning: orphan fixture definition repair failed: %v", err)
-	} else if !rep.IsZero() {
-		log.Printf("Orphan fixture definition repair: %+v", rep)
-	}
-
 	// Backfill default layout canvas dimensions for existing projects
 	if err := backfillLayoutCanvasDimensions(db); err != nil {
 		log.Printf("Warning: layout canvas backfill failed: %v", err)
@@ -224,28 +215,13 @@ func main() {
 	// Note: group ownership migration runs after auth setup (EnsureDefaultAdmin)
 	// so the admin user exists when assigning orphaned projects.
 
-	// Load Open Fixture Library if enabled and database is empty
+	// Load Open Fixture Library if enabled and database is empty, then
+	// repair fixture instances whose definition row is missing.
+	var oflLoader oflFirstRunLoader
 	if cfg.OFLImportEnabled {
-		fixtureRepo := repositories.NewFixtureRepository(db)
-		oflLoader := ofl.NewLoader(db, fixtureRepo, cfg.OFLCachePath)
-
-		needsImport, err := oflLoader.NeedsImport(context.Background())
-		if err != nil {
-			log.Printf("Warning: failed to check if OFL import needed: %v", err)
-		} else if needsImport {
-			log.Println("📦 No fixture definitions found, importing Open Fixture Library...")
-			status, err := oflLoader.LoadAll(context.Background())
-			if err != nil {
-				log.Printf("Warning: OFL import failed: %v", err)
-				log.Println("You can still use the app but will need to import fixtures manually")
-			} else {
-				log.Printf("✅ OFL import complete: %d fixtures imported", status.SuccessfulImports)
-			}
-		} else {
-			count, _ := fixtureRepo.CountDefinitions(context.Background())
-			log.Printf("📋 Found %d fixture definitions in database", count)
-		}
+		oflLoader = ofl.NewLoader(db, repositories.NewFixtureRepository(db), cfg.OFLCachePath)
 	}
+	loadOFLThenRepairOrphans(context.Background(), db, oflLoader)
 
 	// Create and initialize DMX service
 	dmxService := dmx.NewService(dmx.Config{
@@ -465,6 +441,57 @@ func main() {
 	}
 
 	log.Println("Server stopped")
+}
+
+// oflFirstRunLoader is the part of ofl.Loader that the startup sequence uses.
+type oflFirstRunLoader interface {
+	NeedsImport(ctx context.Context) (bool, error)
+	LoadAll(ctx context.Context) (*ofl.ImportStatus, error)
+}
+
+// loadOFLThenRepairOrphans runs the Open Fixture Library first-run import
+// (loader is nil when OFL import is disabled) and then
+// migrations.RepairOrphanedFixtureDefinitions, which relinks or rehydrates
+// fixture instances whose definition row is missing (older OFL
+// replace/update deleted and re-created definitions under a new ID). The
+// repair runs every start, is idempotent and never blocks startup.
+//
+// The order matters. On a database whose definitions table is empty while
+// projects still hold instances, a repair run first would turn every orphan
+// into a SYNTHESIZED stub; the table would then no longer be empty, so the
+// first-run import would never run and the orphans would never be relinked
+// to library rows. For the same reason, when the first-run import is needed
+// (or that cannot be checked) and fails, the repair waits for a later start,
+// which retries the import while the table is still empty.
+func loadOFLThenRepairOrphans(ctx context.Context, db *gorm.DB, loader oflFirstRunLoader) {
+	if loader != nil {
+		needsImport, err := loader.NeedsImport(ctx)
+		switch {
+		case err != nil:
+			log.Printf("Warning: failed to check if OFL import needed: %v", err)
+			log.Println("Orphan fixture definition repair deferred to the next start")
+			return
+		case needsImport:
+			log.Println("📦 No fixture definitions found, importing Open Fixture Library...")
+			status, err := loader.LoadAll(ctx)
+			if err != nil {
+				log.Printf("Warning: OFL import failed: %v", err)
+				log.Println("You can still use the app but will need to import fixtures manually")
+				log.Println("Orphan fixture definition repair deferred until the Open Fixture Library import succeeds")
+				return
+			}
+			log.Printf("✅ OFL import complete: %d fixtures imported", status.SuccessfulImports)
+		default:
+			count, _ := repositories.NewFixtureRepository(db).CountDefinitions(ctx)
+			log.Printf("📋 Found %d fixture definitions in database", count)
+		}
+	}
+
+	if rep, err := migrations.RepairOrphanedFixtureDefinitions(db); err != nil {
+		log.Printf("Warning: orphan fixture definition repair failed: %v", err)
+	} else if !rep.IsZero() {
+		log.Printf("Orphan fixture definition repair: %+v", rep)
+	}
 }
 
 // newWebsocketTransport builds the GraphQL WebSocket transport used for
