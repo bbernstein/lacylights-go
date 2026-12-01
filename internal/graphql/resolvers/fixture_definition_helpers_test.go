@@ -111,7 +111,7 @@ func countDanglingModeChannels(t *testing.T, db *gorm.DB) int64 {
 	return n
 }
 
-func countRows(t *testing.T, db *gorm.DB, query string, args ...any) int64 {
+func countRawRows(t *testing.T, db *gorm.DB, query string, args ...any) int64 {
 	t.Helper()
 	var n int64
 	if err := db.Raw(query, args...).Scan(&n).Error; err != nil {
@@ -220,10 +220,10 @@ func TestCreateFixtureDefinition_UnknownModeChannelWritesNothing(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `references unknown channel "Nope"`) {
 		t.Fatalf("err = %v, want references unknown channel \"Nope\"", err)
 	}
-	if n := countRows(t, resolver.db, `SELECT COUNT(*) FROM fixture_definitions WHERE manufacturer = ? AND model = ?`, "Acme", "Broken"); n != 0 {
+	if n := countRawRows(t, resolver.db, `SELECT COUNT(*) FROM fixture_definitions WHERE manufacturer = ? AND model = ?`, "Acme", "Broken"); n != 0 {
 		t.Errorf("fixture_definitions rows = %d, want 0", n)
 	}
-	if n := countRows(t, resolver.db, `SELECT COUNT(*) FROM channel_definitions`); n != 0 {
+	if n := countRawRows(t, resolver.db, `SELECT COUNT(*) FROM channel_definitions`); n != 0 {
 		t.Errorf("channel_definitions rows = %d, want 0", n)
 	}
 }
@@ -397,16 +397,16 @@ func TestDeleteFixtureDefinition_RemovesModesAndModeChannels(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("DeleteFixtureDefinition = %v, %v", ok, err)
 	}
-	if n := countRows(t, db, `SELECT COUNT(*) FROM fixture_definitions WHERE id = ?`, def.ID); n != 0 {
+	if n := countRawRows(t, db, `SELECT COUNT(*) FROM fixture_definitions WHERE id = ?`, def.ID); n != 0 {
 		t.Errorf("definition rows = %d, want 0", n)
 	}
-	if n := countRows(t, db, `SELECT COUNT(*) FROM channel_definitions WHERE definition_id = ?`, def.ID); n != 0 {
+	if n := countRawRows(t, db, `SELECT COUNT(*) FROM channel_definitions WHERE definition_id = ?`, def.ID); n != 0 {
 		t.Errorf("channel_definitions = %d, want 0", n)
 	}
-	if n := countRows(t, db, `SELECT COUNT(*) FROM fixture_modes WHERE definition_id = ?`, def.ID); n != 0 {
+	if n := countRawRows(t, db, `SELECT COUNT(*) FROM fixture_modes WHERE definition_id = ?`, def.ID); n != 0 {
 		t.Errorf("fixture_modes = %d, want 0", n)
 	}
-	if n := countRows(t, db, `SELECT COUNT(*) FROM mode_channels WHERE mode_id = ?`, mode.ID); n != 0 {
+	if n := countRawRows(t, db, `SELECT COUNT(*) FROM mode_channels WHERE mode_id = ?`, mode.ID); n != 0 {
 		t.Errorf("mode_channels = %d, want 0", n)
 	}
 }
@@ -479,7 +479,7 @@ func TestFixtureDefinition_ManyModeChannelsAreBatched(t *testing.T) {
 	}
 	const want = int64(nChannels * nModes)
 	countAll := func(defID string) int64 {
-		return countRows(t, db, `SELECT COUNT(*) FROM mode_channels mc JOIN fixture_modes fm ON fm.id = mc.mode_id WHERE fm.definition_id = ?`, defID)
+		return countRawRows(t, db, `SELECT COUNT(*) FROM mode_channels mc JOIN fixture_modes fm ON fm.id = mc.mode_id WHERE fm.definition_id = ?`, defID)
 	}
 
 	def, err := m.CreateFixtureDefinition(context.Background(), defInput("Acme", "Huge", names, modeInputs(modes...)))

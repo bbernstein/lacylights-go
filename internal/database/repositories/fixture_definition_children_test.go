@@ -38,7 +38,7 @@ func seedDefinitionWithChildren(t *testing.T, db *gorm.DB, model string) (def mo
 	return def, mode, channels
 }
 
-func countWhere(t *testing.T, db *gorm.DB, model any, query string, args ...any) int64 {
+func countModelWhere(t *testing.T, db *gorm.DB, model any, query string, args ...any) int64 {
 	t.Helper()
 	var n int64
 	if err := db.Model(model).Where(query, args...).Count(&n).Error; err != nil {
@@ -65,27 +65,27 @@ func TestDeleteDefinitionChildren(t *testing.T) {
 		t.Fatalf("DeleteDefinitionChildren: %v", err)
 	}
 
-	if n := countWhere(t, db, &models.ChannelDefinition{}, "definition_id = ?", defA.ID); n != 0 {
+	if n := countModelWhere(t, db, &models.ChannelDefinition{}, "definition_id = ?", defA.ID); n != 0 {
 		t.Errorf("A channel_definitions = %d, want 0", n)
 	}
-	if n := countWhere(t, db, &models.FixtureMode{}, "definition_id = ?", defA.ID); n != 0 {
+	if n := countModelWhere(t, db, &models.FixtureMode{}, "definition_id = ?", defA.ID); n != 0 {
 		t.Errorf("A fixture_modes = %d, want 0", n)
 	}
-	if n := countWhere(t, db, &models.ModeChannel{}, "mode_id = ? OR channel_id IN ?", modeA.ID, []string{chansA[0].ID, chansA[1].ID}); n != 0 {
+	if n := countModelWhere(t, db, &models.ModeChannel{}, "mode_id = ? OR channel_id IN ?", modeA.ID, []string{chansA[0].ID, chansA[1].ID}); n != 0 {
 		t.Errorf("A mode_channels = %d, want 0", n)
 	}
 
-	if n := countWhere(t, db, &models.ChannelDefinition{}, "definition_id = ?", defB.ID); n != 2 {
+	if n := countModelWhere(t, db, &models.ChannelDefinition{}, "definition_id = ?", defB.ID); n != 2 {
 		t.Errorf("B channel_definitions = %d, want 2", n)
 	}
-	if n := countWhere(t, db, &models.FixtureMode{}, "definition_id = ?", defB.ID); n != 1 {
+	if n := countModelWhere(t, db, &models.FixtureMode{}, "definition_id = ?", defB.ID); n != 1 {
 		t.Errorf("B fixture_modes = %d, want 1", n)
 	}
-	if n := countWhere(t, db, &models.ModeChannel{}, "mode_id = ? AND channel_id IN ?", modeB.ID, []string{chansB[0].ID, chansB[1].ID}); n != 2 {
+	if n := countModelWhere(t, db, &models.ModeChannel{}, "mode_id = ? AND channel_id IN ?", modeB.ID, []string{chansB[0].ID, chansB[1].ID}); n != 2 {
 		t.Errorf("B mode_channels = %d, want 2", n)
 	}
 
-	if n := countWhere(t, db, &models.FixtureDefinition{}, "id IN ?", []string{defA.ID, defB.ID}); n != 2 {
+	if n := countModelWhere(t, db, &models.FixtureDefinition{}, "id IN ?", []string{defA.ID, defB.ID}); n != 2 {
 		t.Errorf("definition rows = %d, want 2 (rows must be kept)", n)
 	}
 }
@@ -108,10 +108,10 @@ func TestDeleteDefinitionChildren_CrossDefinitionModeChannel(t *testing.T) {
 	if err := DeleteDefinitionChildren(db, defA.ID); err != nil {
 		t.Fatalf("DeleteDefinitionChildren: %v", err)
 	}
-	if n := countWhere(t, db, &models.ModeChannel{}, "id = ?", cross.ID); n != 0 {
+	if n := countModelWhere(t, db, &models.ModeChannel{}, "id = ?", cross.ID); n != 0 {
 		t.Errorf("cross-definition mode channel still present")
 	}
-	if n := countWhere(t, db, &models.ModeChannel{}, "mode_id = ?", modeB.ID); n != 2 {
+	if n := countModelWhere(t, db, &models.ModeChannel{}, "mode_id = ?", modeB.ID); n != 2 {
 		t.Errorf("B's own mode channels = %d, want 2", n)
 	}
 }
@@ -180,10 +180,10 @@ func TestDeleteDefinitionChildren_ManyChannels(t *testing.T) {
 	if err := DeleteDefinitionChildren(db, def.ID); err != nil {
 		t.Fatalf("DeleteDefinitionChildren: %v", err)
 	}
-	if got := countWhere(t, db, &models.ChannelDefinition{}, "definition_id = ?", def.ID); got != 0 {
+	if got := countModelWhere(t, db, &models.ChannelDefinition{}, "definition_id = ?", def.ID); got != 0 {
 		t.Errorf("channel_definitions = %d, want 0", got)
 	}
-	if got := countWhere(t, db, &models.ModeChannel{}, "1 = 1"); got != 0 {
+	if got := countModelWhere(t, db, &models.ModeChannel{}, "1 = 1"); got != 0 {
 		t.Errorf("mode_channels = %d, want 0", got)
 	}
 }
@@ -201,7 +201,7 @@ func TestDeleteDefinitionChildren_NoChildren(t *testing.T) {
 	if err := DeleteDefinitionChildren(db, def.ID); err != nil {
 		t.Fatalf("DeleteDefinitionChildren: %v", err)
 	}
-	if n := countWhere(t, db, &models.FixtureDefinition{}, "id = ?", def.ID); n != 1 {
+	if n := countModelWhere(t, db, &models.FixtureDefinition{}, "id = ?", def.ID); n != 1 {
 		t.Errorf("definition row removed")
 	}
 }
