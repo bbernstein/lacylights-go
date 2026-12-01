@@ -1035,47 +1035,29 @@ func (r *mutationResolver) CreateFixtureDefinition(ctx context.Context, input ge
 		return nil, fmt.Errorf("fixture definition already exists for %s %s", input.Manufacturer, input.Model)
 	}
 
-	// Create the definition
+	// The builders need the definition ID up front;
+	// CreateDefinitionWithChannels keeps an ID that is already set.
 	definition := &models.FixtureDefinition{
+		ID:           cuid.New(),
 		Manufacturer: input.Manufacturer,
 		Model:        input.Model,
 		Type:         string(input.Type),
 		IsBuiltIn:    false,
 		Source:       models.FixtureSourceUser,
 	}
+	definition.RefID = definition.ID
 
-	// Build channel definitions and track name -> ID mapping
-	var channels []models.ChannelDefinition
-	channelNameToID := make(map[string]string)
-	for _, ch := range input.Channels {
-		channelID := cuid.New()
-		channelDef := models.ChannelDefinition{
-			ID:           channelID,
-			Name:         ch.Name,
-			Type:         string(ch.Type),
-			Offset:       ch.Offset,
-			MinValue:     ch.MinValue,
-			MaxValue:     ch.MaxValue,
-			DefaultValue: ch.DefaultValue,
-			FadeBehavior: "FADE", // Default to FADE
-			IsDiscrete:   false,  // Default to non-discrete
+	channels, channelNameToID := buildChannelDefinitions(definition.ID, input.Channels)
+
+	// Build (and validate) the modes before writing anything, so a mode that
+	// references an unknown channel leaves no partial definition behind.
+	var modes []models.FixtureMode
+	var modeChannels []models.ModeChannel
+	if input.Modes.IsSet() {
+		modes, modeChannels, err = buildModes(definition.ID, input.Modes.Value(), channelNameToID, nil)
+		if err != nil {
+			return nil, err
 		}
-
-		// Apply IsDiscrete if provided
-		if ch.IsDiscrete.IsSet() && ch.IsDiscrete.Value() != nil {
-			channelDef.IsDiscrete = *ch.IsDiscrete.Value()
-		}
-
-		// Apply FadeBehavior if provided, otherwise auto-detect based on IsDiscrete
-		if ch.FadeBehavior.IsSet() && ch.FadeBehavior.Value() != nil {
-			channelDef.FadeBehavior = string(*ch.FadeBehavior.Value())
-		} else if channelDef.IsDiscrete {
-			// Auto-detect: discrete channels should SNAP
-			channelDef.FadeBehavior = "SNAP"
-		}
-
-		channels = append(channels, channelDef)
-		channelNameToID[ch.Name] = channelID
 	}
 
 	// Create definition with channels
@@ -1083,40 +1065,13 @@ func (r *mutationResolver) CreateFixtureDefinition(ctx context.Context, input ge
 		return nil, err
 	}
 
-	// Create modes if provided
-	if input.Modes.IsSet() {
-		for _, modeInput := range input.Modes.Value() {
-			mode := &models.FixtureMode{
-				Name:         modeInput.Name,
-				ChannelCount: len(modeInput.Channels),
-				DefinitionID: definition.ID,
-			}
-			if modeInput.ShortName.IsSet() {
-				mode.ShortName = modeInput.ShortName.Value()
-			}
-
-			if err := r.FixtureRepo.CreateMode(ctx, mode); err != nil {
-				return nil, err
-			}
-
-			// Create mode channels
-			var modeChannels []models.ModeChannel
-			for offset, channelName := range modeInput.Channels {
-				channelID, ok := channelNameToID[channelName]
-				if !ok {
-					return nil, fmt.Errorf("mode %q references unknown channel %q", modeInput.Name, channelName)
-				}
-				modeChannels = append(modeChannels, models.ModeChannel{
-					ModeID:    mode.ID,
-					ChannelID: channelID,
-					Offset:    offset,
-				})
-			}
-
-			if err := r.FixtureRepo.CreateModeChannels(ctx, modeChannels); err != nil {
-				return nil, err
-			}
+	for i := range modes {
+		if err := r.FixtureRepo.CreateMode(ctx, &modes[i]); err != nil {
+			return nil, err
 		}
+	}
+	if err := r.FixtureRepo.CreateModeChannels(ctx, modeChannels); err != nil {
+		return nil, err
 	}
 
 	return definition, nil
@@ -1150,75 +1105,7 @@ func (r *mutationResolver) UpdateFixtureDefinition(ctx context.Context, id strin
 	if err := r.requireAdmin(ctx); err != nil {
 		return nil, err
 	}
-	// Find existing definition
-	definition, err := r.FixtureRepo.FindDefinitionByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if definition == nil {
-		return nil, fmt.Errorf("fixture definition not found: %s", id)
-	}
-
-	// Check if changing manufacturer/model would conflict
-	if definition.Manufacturer != input.Manufacturer || definition.Model != input.Model {
-		existing, err := r.FixtureRepo.FindDefinitionBySourceManufacturerModel(ctx, definition.Source, input.Manufacturer, input.Model)
-		if err != nil {
-			return nil, err
-		}
-		if existing != nil && existing.ID != id {
-			return nil, fmt.Errorf("fixture definition already exists for %s %s", input.Manufacturer, input.Model)
-		}
-	}
-
-	// Update fields
-	definition.Manufacturer = input.Manufacturer
-	definition.Model = input.Model
-	definition.Type = string(input.Type)
-
-	// Delete existing channels and create new ones
-	if err := r.FixtureRepo.DeleteChannelDefinitions(ctx, id); err != nil {
-		return nil, err
-	}
-
-	var channels []models.ChannelDefinition
-	for _, ch := range input.Channels {
-		channelDef := models.ChannelDefinition{
-			DefinitionID: id,
-			Name:         ch.Name,
-			Type:         string(ch.Type),
-			Offset:       ch.Offset,
-			MinValue:     ch.MinValue,
-			MaxValue:     ch.MaxValue,
-			DefaultValue: ch.DefaultValue,
-			FadeBehavior: "FADE", // Default to FADE
-			IsDiscrete:   false,  // Default to non-discrete
-		}
-
-		// Apply IsDiscrete if provided
-		if ch.IsDiscrete.IsSet() && ch.IsDiscrete.Value() != nil {
-			channelDef.IsDiscrete = *ch.IsDiscrete.Value()
-		}
-
-		// Apply FadeBehavior if provided, otherwise auto-detect based on IsDiscrete
-		if ch.FadeBehavior.IsSet() && ch.FadeBehavior.Value() != nil {
-			channelDef.FadeBehavior = string(*ch.FadeBehavior.Value())
-		} else if channelDef.IsDiscrete {
-			// Auto-detect: discrete channels should SNAP
-			channelDef.FadeBehavior = "SNAP"
-		}
-
-		channels = append(channels, channelDef)
-	}
-
-	if err := r.FixtureRepo.CreateChannelDefinitions(ctx, channels); err != nil {
-		return nil, err
-	}
-
-	if err := r.FixtureRepo.UpdateDefinition(ctx, definition); err != nil {
-		return nil, err
-	}
-
-	return definition, nil
+	return r.updateFixtureDefinition(ctx, id, input)
 }
 
 // DeleteFixtureDefinition is the resolver for the deleteFixtureDefinition field.
@@ -1226,35 +1113,7 @@ func (r *mutationResolver) DeleteFixtureDefinition(ctx context.Context, id strin
 	if err := r.requireAdmin(ctx); err != nil {
 		return false, err
 	}
-	// Find existing definition
-	definition, err := r.FixtureRepo.FindDefinitionByID(ctx, id)
-	if err != nil {
-		return false, err
-	}
-	if definition == nil {
-		return false, fmt.Errorf("fixture definition not found: %s", id)
-	}
-
-	// Check if any fixture instances use this definition
-	count, err := r.FixtureRepo.CountInstancesByDefinitionID(ctx, id)
-	if err != nil {
-		return false, err
-	}
-	if count > 0 {
-		return false, fmt.Errorf("cannot delete fixture definition: %d fixture instances are using it", count)
-	}
-
-	// Delete channel definitions first
-	if err := r.FixtureRepo.DeleteChannelDefinitions(ctx, id); err != nil {
-		return false, err
-	}
-
-	// Delete the definition
-	if err := r.FixtureRepo.DeleteDefinition(ctx, id); err != nil {
-		return false, err
-	}
-
-	return true, nil
+	return r.deleteFixtureDefinition(ctx, id)
 }
 
 // BulkCreateFixtureDefinitions is the resolver for the bulkCreateFixtureDefinitions field.
