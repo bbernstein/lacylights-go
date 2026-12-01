@@ -156,7 +156,7 @@ func repairOrphan(tx *gorm.DB, orphanID string, precedence []string, rep *Orphan
 		return nil
 	}
 
-	if err := rehydrateStub(tx, orphanID, r); err != nil {
+	if err := rehydrateStub(tx, orphanID, r, rep); err != nil {
 		return err
 	}
 	rep.Rehydrated++
@@ -218,8 +218,9 @@ func findRelinkTarget(tx *gorm.DB, orphanID string, r orphanRepresentative, prec
 
 // rehydrateStub creates a SYNTHESIZED definition under orphanID. Channels and
 // modes still carrying the ID re-attach on their own; when no channel
-// survives they are rebuilt from the representative's instance channels.
-func rehydrateStub(tx *gorm.DB, orphanID string, r orphanRepresentative) error {
+// survives they are rebuilt from the representative's instance channels and
+// mapped into the instance's mode (re-using a surviving mode of that name).
+func rehydrateStub(tx *gorm.DB, orphanID string, r orphanRepresentative, rep *OrphanRepairReport) error {
 	mfr := deref(r.Manufacturer)
 	if strings.TrimSpace(mfr) == "" {
 		mfr = "Unknown"
@@ -296,24 +297,38 @@ func rehydrateStub(tx *gorm.DB, orphanID string, r orphanRepresentative) error {
 	if modeName == "" {
 		return nil
 	}
-	// A surviving mode of that name (with no surviving channels) would clash
-	// with the legacy UNIQUE (definition_id, name) index; keep it instead.
-	var sameName int64
-	if err := tx.Model(&models.FixtureMode{}).Where("definition_id = ? AND name = ?", orphanID, modeName).
-		Count(&sameName).Error; err != nil {
+	// A mode of that name may survive with no surviving channels (the old
+	// DeleteFixtureDefinition left modes and mode_channels behind). Creating
+	// another would clash with the legacy UNIQUE (definition_id, name) index,
+	// and leaving it alone would let collectOrphanChildren empty it. Reuse it:
+	// drop its dangling mode_channels and refill it with the rebuilt channels.
+	var existing []models.FixtureMode
+	if err := tx.Where("definition_id = ? AND name = ?", orphanID, modeName).Order("id ASC").Limit(1).
+		Find(&existing).Error; err != nil {
 		return fmt.Errorf("check surviving mode: %w", err)
 	}
-	if sameName > 0 {
-		return nil
-	}
-	mode := models.FixtureMode{
-		ID:           cuid.New(),
-		Name:         modeName,
-		ChannelCount: len(channels),
-		DefinitionID: orphanID,
-	}
-	if err := tx.Create(&mode).Error; err != nil {
-		return fmt.Errorf("create stub mode: %w", err)
+	var mode models.FixtureMode
+	if len(existing) > 0 {
+		mode = existing[0]
+		res := tx.Where("mode_id = ?", mode.ID).Delete(&models.ModeChannel{})
+		if res.Error != nil {
+			return fmt.Errorf("clear surviving mode channels: %w", res.Error)
+		}
+		rep.DeletedModeChannels += int(res.RowsAffected)
+		if err := tx.Model(&models.FixtureMode{}).Where("id = ?", mode.ID).
+			Update("channel_count", len(channels)).Error; err != nil {
+			return fmt.Errorf("update surviving mode channel_count: %w", err)
+		}
+	} else {
+		mode = models.FixtureMode{
+			ID:           cuid.New(),
+			Name:         modeName,
+			ChannelCount: len(channels),
+			DefinitionID: orphanID,
+		}
+		if err := tx.Create(&mode).Error; err != nil {
+			return fmt.Errorf("create stub mode: %w", err)
+		}
 	}
 	for _, ch := range channels {
 		mc := models.ModeChannel{ID: cuid.New(), ModeID: mode.ID, ChannelID: ch.ID, Offset: ch.Offset}

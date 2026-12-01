@@ -469,3 +469,68 @@ func TestRepairOrphans_NullManufacturerSameModelGetsUniqueStubs(t *testing.T) {
 		t.Errorf("second stub model = %q, want %q", defs[1].Model, want)
 	}
 }
+
+// The old DeleteFixtureDefinition removed a definition's channels and row but
+// left its modes and mode_channels. Undoing an instance delete then leaves an
+// orphan whose mode survives with mode_channels pointing at missing channels.
+// The stub rebuilds the channels from the instance, so the surviving mode
+// must be refilled with them rather than left for GC to empty.
+func TestRepairOrphans_RehydrateRefillsSurvivingModeWithoutChannels(t *testing.T) {
+	db := openRepairTestDB(t)
+	for _, idx := range []string{
+		`CREATE UNIQUE INDEX fixture_modes_definition_id_name_key ON fixture_modes(definition_id, name)`,
+		`CREATE UNIQUE INDEX mode_channels_mode_id_offset_key ON mode_channels("mode_id", "offset")`,
+	} {
+		if err := db.Exec(idx).Error; err != nil {
+			t.Fatalf("legacy index: %v", err)
+		}
+	}
+	seedProject(t, db, "p1")
+	mustCreate(t, db, &models.FixtureMode{ID: "m1", Name: "3ch", ChannelCount: 2, DefinitionID: "gone"})
+	mustCreate(t, db, &models.ModeChannel{ID: "mc1", ModeID: "m1", ChannelID: "deleted1", Offset: 0})
+	mustCreate(t, db, &models.ModeChannel{ID: "mc2", ModeID: "m1", ChannelID: "deleted2", Offset: 1})
+	seedInstance(t, db, "fi1", "p1", "gone", "Chauvet", "SlimPAR", "3ch")
+	for i, name := range []string{"Red", "Green", "Blue"} {
+		mustCreate(t, db, &models.InstanceChannel{
+			ID: "ic" + name, FixtureID: "fi1", Offset: i, Name: name, Type: "OTHER", MaxValue: 255, FadeBehavior: "FADE",
+		})
+	}
+
+	rep := runRepair(t, db)
+	if rep.Rehydrated != 1 || rep.DeletedModeChannels != 2 {
+		t.Fatalf("report = %+v, want Rehydrated=1 DeletedModeChannels=2", rep)
+	}
+	var chans []models.ChannelDefinition
+	if err := db.Where("definition_id = ?", "gone").Order(`"offset" ASC`).Find(&chans).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(chans) != 3 {
+		t.Fatalf("stub channels = %d, want 3", len(chans))
+	}
+	var modes []models.FixtureMode
+	if err := db.Preload("ModeChannels").Where("definition_id = ?", "gone").Find(&modes).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(modes) != 1 || modes[0].ID != "m1" {
+		t.Fatalf("stub modes = %+v, want the surviving mode m1 only", modes)
+	}
+	m := modes[0]
+	if m.ChannelCount != 3 || len(m.ModeChannels) != 3 {
+		t.Fatalf("mode %q channel_count=%d mode_channels=%d, want 3 and 3", m.Name, m.ChannelCount, len(m.ModeChannels))
+	}
+	byID := map[string]int{}
+	for _, c := range chans {
+		byID[c.ID] = c.Offset
+	}
+	for _, mc := range m.ModeChannels {
+		if off, ok := byID[mc.ChannelID]; !ok || off != mc.Offset {
+			t.Errorf("mode channel %+v does not match a stub channel offset", mc)
+		}
+	}
+	if n := countRows(t, db, "mode_channels", "id IN ?", []string{"mc1", "mc2"}); n != 0 {
+		t.Errorf("dangling mode_channels remain: %d", n)
+	}
+	if second := runRepair(t, db); !second.IsZero() {
+		t.Fatalf("second run report = %+v, want zero", second)
+	}
+}
