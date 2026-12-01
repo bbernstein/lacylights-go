@@ -571,6 +571,38 @@ func TestRepairOrphans_SameModelOrphansKeepOwnStubs(t *testing.T) {
 	}
 }
 
+// A database error reading the precedence setting is returned, like
+// FixtureSourcePrecedence, and rolls the whole repair back: the orphan is
+// neither relinked by the default order nor replaced by a stub.
+func TestRepairOrphans_SettingsReadErrorRollsBack(t *testing.T) {
+	db := openRepairTestDB(t)
+	// A settings table without a value column makes the read fail while
+	// HasTable still reports the table.
+	if err := db.Exec(`DROP TABLE settings`).Error; err != nil {
+		t.Fatalf("drop settings: %v", err)
+	}
+	if err := db.Exec(`CREATE TABLE settings (id TEXT PRIMARY KEY, key TEXT)`).Error; err != nil {
+		t.Fatalf("create settings: %v", err)
+	}
+	seedProject(t, db, "p1")
+	seedDef(t, db, "user", "Chauvet", "SlimPAR", models.FixtureSourceUser, 0)
+	seedInstance(t, db, "fi1", "p1", "gone", "Chauvet", "SlimPAR", "")
+
+	if _, err := RepairOrphanedFixtureDefinitions(db); err == nil {
+		t.Fatal("expected an error when the precedence setting cannot be read")
+	}
+	if got := instanceDefID(t, db, "fi1"); got != "gone" {
+		t.Fatalf("definition_id = %q, want gone (repair rolled back)", got)
+	}
+	var n int64
+	if err := db.Model(&models.FixtureDefinition{}).Count(&n).Error; err != nil {
+		t.Fatalf("count definitions: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("definitions = %d, want 1 (no stub created)", n)
+	}
+}
+
 // A stored precedence with an unknown or duplicate source is invalid, so the
 // default order (USER first) applies, exactly as FixtureSourcePrecedence
 // does for every other manufacturer/model lookup.

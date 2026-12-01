@@ -105,7 +105,10 @@ func RepairOrphanedFixtureDefinitions(db *gorm.DB) (OrphanRepairReport, error) {
 		}
 		var precedence []string
 		if len(orphanIDs) > 0 {
-			precedence = readSourcePrecedence(tx, hasSettings)
+			var err error
+			if precedence, err = readSourcePrecedence(tx, hasSettings); err != nil {
+				return err
+			}
 		}
 		for _, orphanID := range orphanIDs {
 			if err := repairOrphan(tx, orphanID, precedence, &rep); err != nil {
@@ -169,7 +172,12 @@ func repairOrphan(tx *gorm.DB, orphanID string, precedence []string, rep *Orphan
 // point at, or "" when there is none. Stubs rehydrated earlier in this run
 // (newStubs) are never candidates: they only describe their own orphan, and
 // relinking another orphan to one would discard that orphan's surviving
-// channels and modes in the garbage-collection step.
+// channels and modes in the garbage-collection step. Only this run's stubs
+// are excluded: a SYNTHESIZED stub from an earlier start carries no marker
+// that sets it apart from other SYNTHESIZED rows (such as Eos imports), so
+// it is an ordinary same-model candidate, and relinking to it discards the
+// orphan's surviving children exactly as relinking to any other match does.
+// New orphans can only come from restored or imported pre-fix data.
 func findRelinkTarget(tx *gorm.DB, orphanID string, r orphanRepresentative, precedence, newStubs []string) (string, error) {
 	// B0: lineage. A definition re-created by the old OFL code kept the
 	// original ID as its ref_id.
@@ -419,22 +427,27 @@ func RenumberModeChannels(tx *gorm.DB, modeID string) error {
 // validated and completed like repositories.FixtureSourcePrecedence: a
 // stored list with an unknown or duplicate name is invalid and yields the
 // default order; a valid list gets any missing default source appended in
-// default order. A missing table or row, a read error or invalid JSON also
-// yields the default order.
-func readSourcePrecedence(tx *gorm.DB, hasSettings bool) []string {
+// default order. A missing table or row, or invalid JSON, also yields the
+// default order. A database error reading the setting is returned, as
+// FixtureSourcePrecedence does, so the repair rolls back instead of ranking
+// candidates by an order the admin did not choose.
+func readSourcePrecedence(tx *gorm.DB, hasSettings bool) ([]string, error) {
 	if !hasSettings {
-		return slices.Clone(models.DefaultFixtureSourcePrecedence)
+		return slices.Clone(models.DefaultFixtureSourcePrecedence), nil
 	}
 	var values []string
 	if err := tx.Raw(`SELECT value FROM settings WHERE key = ? LIMIT 1`, fixtureSourcePrecedenceSettingKey).
-		Scan(&values).Error; err != nil || len(values) == 0 || strings.TrimSpace(values[0]) == "" {
-		return slices.Clone(models.DefaultFixtureSourcePrecedence)
+		Scan(&values).Error; err != nil {
+		return nil, fmt.Errorf("read fixture source precedence: %w", err)
+	}
+	if len(values) == 0 || strings.TrimSpace(values[0]) == "" {
+		return slices.Clone(models.DefaultFixtureSourcePrecedence), nil
 	}
 	var stored []string
 	if err := json.Unmarshal([]byte(values[0]), &stored); err != nil {
-		return slices.Clone(models.DefaultFixtureSourcePrecedence)
+		return slices.Clone(models.DefaultFixtureSourcePrecedence), nil
 	}
-	return completeSourcePrecedence(stored)
+	return completeSourcePrecedence(stored), nil
 }
 
 // completeSourcePrecedence mirrors repositories.ParseFixtureSourcePrecedence,

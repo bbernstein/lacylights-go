@@ -117,7 +117,8 @@ The fade engine (`internal/services/fade/`) handles smooth DMX transitions:
   It is the one deliberate exception to the precedence rule above: the orphans it repairs were left
   by the old OFL replace/update code, so its manufacturer/model relink ranks OFL rows first, then a
   row with the instance's mode, and only then the `fixture_source_precedence` order (validated the
-  same way, so an invalid stored value means the default order). It uses raw SQL because
+  same way, so an invalid stored value means the default order, while a database error reading it
+  rolls the repair back and is logged). It uses raw SQL because
   `migrations` cannot import `repositories`.
 - Definition mutation auth (auth enabled only): create/bulkCreate/importOFLFixture (incl. replace)/importGdtfFixtures
   require authentication (user or approved device); update/bulkUpdate/delete/bulkDelete/triggerOFLImport/cancelOFLImport

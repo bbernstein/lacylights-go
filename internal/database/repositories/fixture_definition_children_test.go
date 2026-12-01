@@ -239,6 +239,28 @@ func TestModeIDsByName(t *testing.T) {
 	}
 }
 
+// Legacy data can hold two modes with the same name. Rows are inserted in
+// the opposite of id order, so without an explicit ORDER BY the index scan
+// returns "mode-b" first and "mode-a" would win.
+func TestModeIDsByName_DuplicateNamesAreDeterministic(t *testing.T) {
+	testDB, cleanup := setupTestDB(t)
+	defer cleanup()
+	db := testDB.DB
+
+	for _, id := range []string{"mode-b", "mode-a"} {
+		if err := db.Create(&models.FixtureMode{ID: id, Name: "Dup", DefinitionID: "def-dup"}).Error; err != nil {
+			t.Fatalf("create mode %s: %v", id, err)
+		}
+	}
+	got, err := ModeIDsByName(db, "def-dup")
+	if err != nil {
+		t.Fatalf("ModeIDsByName: %v", err)
+	}
+	if got["Dup"] != "mode-b" {
+		t.Errorf("ModeIDsByName(def-dup)[\"Dup\"] = %q, want mode-b (highest ID wins)", got["Dup"])
+	}
+}
+
 func TestModeIDsByName_ClosedDB(t *testing.T) {
 	testDB, cleanup := setupTestDB(t)
 	cleanup()

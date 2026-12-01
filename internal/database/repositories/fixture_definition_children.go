@@ -55,10 +55,12 @@ func DeleteDefinitionChildren(tx *gorm.DB, definitionID string) error {
 
 // ModeIDsByName returns the mode IDs of definitionID keyed by mode name.
 // The map is empty (not nil) when the definition has no modes. If two modes
-// share a name, the last one read wins.
+// share a name (legacy data), rows are read in id order and the one with the
+// highest ID wins, so the reused ID is the same on every run.
 func ModeIDsByName(tx *gorm.DB, definitionID string) (map[string]string, error) {
 	var modes []models.FixtureMode
-	if err := tx.Select("id", "name").Where("definition_id = ?", definitionID).Find(&modes).Error; err != nil {
+	if err := tx.Select("id", "name").Where("definition_id = ?", definitionID).
+		Order("id ASC").Find(&modes).Error; err != nil {
 		return nil, fmt.Errorf("load modes: %w", err)
 	}
 	byName := make(map[string]string, len(modes))
