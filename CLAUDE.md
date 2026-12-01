@@ -117,6 +117,7 @@ The fade engine (`internal/services/fade/`) handles smooth DMX transitions:
   It runs after the OFL first-run import (`loadOFLThenRepairOrphans` in `cmd/server`), so an empty
   library is imported before orphans are matched; if that import is needed but fails or adds no rows,
   the repair waits for a later start (stubs would make the table non-empty and stop the import from being retried).
+  With `OFL_IMPORT_ENABLED=false` there is no first-run import, so the repair always runs, even on an empty table.
   It is the one deliberate exception to the precedence rule above: the orphans it repairs were left
   by the old OFL replace/update code, so its manufacturer/model relink ranks OFL rows first, then a
   row with the instance's mode, and only then the `fixture_source_precedence` order (validated the

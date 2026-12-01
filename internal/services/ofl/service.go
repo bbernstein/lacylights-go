@@ -3,6 +3,8 @@ package ofl
 import (
 	"context"
 	"fmt"
+	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -397,7 +399,29 @@ func updateDefinitionInPlace(tx *gorm.DB, id, fixtureType string, hash, version 
 	if res.RowsAffected == 0 {
 		return fmt.Errorf("fixture definition %s no longer exists", id)
 	}
-	return writeImportPlan(tx, id, plan, reuse)
+	if err := writeImportPlan(tx, id, plan, reuse); err != nil {
+		return err
+	}
+	return warnMissingInstanceModes(tx, id, plan)
+}
+
+// warnMissingInstanceModes logs each mode name that fixture instances of
+// definition id still use but plan no longer has. Those instances keep their
+// mode_name and instance channels, so they need re-patching by hand. The
+// GDTF re-import reports the same case in its instanceWarnings.
+func warnMissingInstanceModes(tx *gorm.DB, id string, plan *importPlan) error {
+	var used []string
+	if err := tx.Model(&models.FixtureInstance{}).
+		Where("definition_id = ? AND mode_name IS NOT NULL AND mode_name <> ''", id).
+		Distinct("mode_name").Order("mode_name").Pluck("mode_name", &used).Error; err != nil {
+		return fmt.Errorf("failed to load instance mode names: %w", err)
+	}
+	for _, name := range used {
+		if !slices.ContainsFunc(plan.Modes, func(m planMode) bool { return m.Name == name }) {
+			log.Printf("Warning: OFL update of fixture definition %s removed mode %q, which patched fixtures still use; their channels were not changed", id, name)
+		}
+	}
+	return nil
 }
 
 // writeImportPlan creates the channel definitions, modes and mode channels
