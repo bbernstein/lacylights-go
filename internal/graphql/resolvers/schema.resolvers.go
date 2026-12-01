@@ -915,87 +915,8 @@ func (r *mutationResolver) PermanentlyDeleteProject(ctx context.Context, id stri
 		return false, fmt.Errorf("project must be soft-deleted first before permanent deletion: %s", id)
 	}
 
-	// Delete all associated data first
-	// Delete operation history
-	if err := r.OperationRepo.DeleteByProjectID(ctx, id); err != nil {
-		return false, fmt.Errorf("failed to delete operation history: %w", err)
-	}
-
-	// Delete effects (including effect fixtures and channels)
-	effects, err := r.EffectRepo.FindByProjectID(ctx, id)
-	if err != nil {
-		return false, fmt.Errorf("failed to find effects: %w", err)
-	}
-	for _, effect := range effects {
-		if err := r.EffectRepo.Delete(ctx, effect.ID); err != nil {
-			return false, fmt.Errorf("failed to delete effect: %w", err)
-		}
-	}
-
-	// Delete look board buttons and look boards
-	lookBoards, err := r.LookBoardRepo.FindByProjectID(ctx, id)
-	if err != nil {
-		return false, fmt.Errorf("failed to find look boards: %w", err)
-	}
-	for _, board := range lookBoards {
-		if err := r.LookBoardRepo.DeleteButtons(ctx, board.ID); err != nil {
-			return false, fmt.Errorf("failed to delete look board buttons: %w", err)
-		}
-		if err := r.LookBoardRepo.Delete(ctx, board.ID); err != nil {
-			return false, fmt.Errorf("failed to delete look board: %w", err)
-		}
-	}
-
-	// Delete cues and cue lists
-	cueLists, err := r.CueListRepo.FindByProjectID(ctx, id)
-	if err != nil {
-		return false, fmt.Errorf("failed to find cue lists: %w", err)
-	}
-	for _, cueList := range cueLists {
-		// Delete cues in this list
-		cues, err := r.CueRepo.FindByCueListID(ctx, cueList.ID)
-		if err != nil {
-			return false, fmt.Errorf("failed to find cues: %w", err)
-		}
-		for _, cue := range cues {
-			if err := r.CueRepo.Delete(ctx, cue.ID); err != nil {
-				return false, fmt.Errorf("failed to delete cue: %w", err)
-			}
-		}
-		if err := r.CueListRepo.Delete(ctx, cueList.ID); err != nil {
-			return false, fmt.Errorf("failed to delete cue list: %w", err)
-		}
-	}
-
-	// Delete look fixture values and looks
-	looks, err := r.LookRepo.FindByProjectID(ctx, id)
-	if err != nil {
-		return false, fmt.Errorf("failed to find looks: %w", err)
-	}
-	for _, look := range looks {
-		if err := r.LookRepo.DeleteFixtureValues(ctx, look.ID); err != nil {
-			return false, fmt.Errorf("failed to delete look fixture values: %w", err)
-		}
-		if err := r.LookRepo.Delete(ctx, look.ID); err != nil {
-			return false, fmt.Errorf("failed to delete look: %w", err)
-		}
-	}
-
-	// Delete fixture instance channels and instances
-	fixtures, err := r.FixtureRepo.FindByProjectID(ctx, id)
-	if err != nil {
-		return false, fmt.Errorf("failed to find fixtures: %w", err)
-	}
-	for _, fixture := range fixtures {
-		if err := r.FixtureRepo.DeleteInstanceChannels(ctx, fixture.ID); err != nil {
-			return false, fmt.Errorf("failed to delete instance channels: %w", err)
-		}
-		if err := r.FixtureRepo.Delete(ctx, fixture.ID); err != nil {
-			return false, fmt.Errorf("failed to delete fixture: %w", err)
-		}
-	}
-
-	// Finally, permanently delete the project
+	// Purge the project and every row that belongs to it or points at it,
+	// in one transaction.
 	if err := r.ProjectRepo.PermanentDelete(ctx, id); err != nil {
 		return false, fmt.Errorf("failed to permanently delete project: %w", err)
 	}

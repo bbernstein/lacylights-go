@@ -246,3 +246,94 @@ func TestDeleteCueList_RemovesCueEffects(t *testing.T) {
 	}
 	assertNoOrphanRows(t, db)
 }
+
+func TestPermanentlyDeleteProject_RemovesFixtureGroupsAndCueEffects(t *testing.T) {
+	c, resolver, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+	db := resolver.db
+
+	projectID, fixtureID := seedDeletePolicyFixture(t, c)
+
+	var g struct {
+		CreateFixtureGroup idResp `json:"createFixtureGroup"`
+	}
+	if err := c.Post(`mutation($projectId: ID!, $fixtureId: ID!) {
+		createFixtureGroup(input: { projectId: $projectId, name: "G", fixtureIds: [$fixtureId] }) { id }
+	}`, &g, client.Var("projectId", projectID), client.Var("fixtureId", fixtureID)); err != nil {
+		t.Fatalf("createFixtureGroup: %v", err)
+	}
+	var l struct {
+		CreateLook idResp `json:"createLook"`
+	}
+	if err := c.Post(`mutation($projectId: ID!, $fixtureId: ID!) {
+		createLook(input: { name: "L", projectId: $projectId, fixtureValues: [{ fixtureId: $fixtureId, channels: [{ offset: 0, value: 255 }] }] }) { id }
+	}`, &l, client.Var("projectId", projectID), client.Var("fixtureId", fixtureID)); err != nil {
+		t.Fatalf("createLook: %v", err)
+	}
+	var cl struct {
+		CreateCueList idResp `json:"createCueList"`
+	}
+	if err := c.Post(`mutation($projectId: ID!) {
+		createCueList(input: { name: "CL", projectId: $projectId }) { id }
+	}`, &cl, client.Var("projectId", projectID)); err != nil {
+		t.Fatalf("createCueList: %v", err)
+	}
+	var cue struct {
+		CreateCue idResp `json:"createCue"`
+	}
+	if err := c.Post(`mutation($cueListId: ID!, $lookId: ID!) {
+		createCue(input: { name: "Q1", cueNumber: 1, cueListId: $cueListId, lookId: $lookId, fadeInTime: 1, fadeOutTime: 1 }) { id }
+	}`, &cue, client.Var("cueListId", cl.CreateCueList.ID), client.Var("lookId", l.CreateLook.ID)); err != nil {
+		t.Fatalf("createCue: %v", err)
+	}
+	effectID := createDeletePolicyEffect(t, c, projectID)
+	var ce struct {
+		AddEffectToCue idResp `json:"addEffectToCue"`
+	}
+	if err := c.Post(`mutation($cueId: ID!, $effectId: ID!) {
+		addEffectToCue(input: { cueId: $cueId, effectId: $effectId }) { id }
+	}`, &ce, client.Var("cueId", cue.CreateCue.ID), client.Var("effectId", effectID)); err != nil {
+		t.Fatalf("addEffectToCue: %v", err)
+	}
+
+	// Sanity: the rows the purge must remove exist.
+	if n := countRows(t, db, "fixture_group_members", "group_id = ?", g.CreateFixtureGroup.ID); n != 1 {
+		t.Fatalf("setup: fixture_group_members = %d, want 1", n)
+	}
+	if n := countRows(t, db, "cue_effects", "cue_id = ?", cue.CreateCue.ID); n != 1 {
+		t.Fatalf("setup: cue_effects = %d, want 1", n)
+	}
+
+	var soft struct {
+		DeleteProject bool `json:"deleteProject"`
+	}
+	if err := c.Post(`mutation($id: ID!) { deleteProject(id: $id) }`, &soft, client.Var("id", projectID)); err != nil {
+		t.Fatalf("deleteProject: %v", err)
+	}
+	var purge struct {
+		PermanentlyDeleteProject bool `json:"permanentlyDeleteProject"`
+	}
+	if err := c.Post(`mutation($id: ID!) { permanentlyDeleteProject(id: $id) }`, &purge, client.Var("id", projectID)); err != nil {
+		t.Fatalf("permanentlyDeleteProject: %v", err)
+	}
+	if !purge.PermanentlyDeleteProject {
+		t.Fatal("permanentlyDeleteProject returned false")
+	}
+
+	for _, tc := range []struct{ table, cond, arg string }{
+		{"projects", "id = ?", projectID},
+		{"fixture_groups", "project_id = ?", projectID},
+		{"fixture_group_members", "group_id = ?", g.CreateFixtureGroup.ID},
+		{"cue_effects", "id = ?", ce.AddEffectToCue.ID},
+		{"cues", "id = ?", cue.CreateCue.ID},
+		{"cue_lists", "project_id = ?", projectID},
+		{"looks", "project_id = ?", projectID},
+		{"fixture_instances", "project_id = ?", projectID},
+		{"effects", "project_id = ?", projectID},
+	} {
+		if n := countRows(t, db, tc.table, tc.cond, tc.arg); n != 0 {
+			t.Errorf("%s where %s %s: got %d, want 0", tc.table, tc.cond, tc.arg, n)
+		}
+	}
+	assertNoOrphanRows(t, db)
+}

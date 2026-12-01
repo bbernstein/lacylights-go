@@ -3,6 +3,7 @@ package repositories
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"time"
@@ -100,10 +101,66 @@ func (r *ProjectRepository) Restore(ctx context.Context, id string) error {
 		Update("deleted_at", nil).Error
 }
 
-// PermanentDelete permanently removes a project and all its data.
-// This should only be called for projects that are already soft-deleted.
+// Subqueries selecting the IDs of a project's top-level rows. Each binds the
+// project ID as the named parameter @pid.
+const (
+	purgeFixtureIDs = "SELECT id FROM fixture_instances WHERE project_id = @pid"
+	purgeLookIDs    = "SELECT id FROM looks WHERE project_id = @pid"
+	purgeCueListIDs = "SELECT id FROM cue_lists WHERE project_id = @pid"
+	purgeEffectIDs  = "SELECT id FROM effects WHERE project_id = @pid"
+	purgeBoardIDs   = "SELECT id FROM look_boards WHERE project_id = @pid"
+	purgeGroupIDs   = "SELECT id FROM fixture_groups WHERE project_id = @pid"
+)
+
+// projectPurgeStatements deletes a project's rows child-first, binding the
+// project ID as @pid. Rows in OTHER projects that point at one of this
+// project's rows (a cue or look board button using one of its looks, a cue
+// effect using one of its effects, an effect membership, look value or
+// fixture group member using one of its fixtures) are removed too, so
+// nothing is left dangling.
+var projectPurgeStatements = []string{
+	"DELETE FROM operations WHERE project_id = @pid",
+	"DELETE FROM operation_pointers WHERE project_id = @pid",
+	"DELETE FROM cue_effects WHERE effect_id IN (" + purgeEffectIDs + ") OR cue_id IN " +
+		"(SELECT id FROM cues WHERE cue_list_id IN (" + purgeCueListIDs + ") OR look_id IN (" + purgeLookIDs + "))",
+	"DELETE FROM effect_channels WHERE effect_fixture_id IN " +
+		"(SELECT id FROM effect_fixtures WHERE effect_id IN (" + purgeEffectIDs + ") OR fixture_id IN (" + purgeFixtureIDs + "))",
+	"DELETE FROM effect_fixtures WHERE effect_id IN (" + purgeEffectIDs + ") OR fixture_id IN (" + purgeFixtureIDs + ")",
+	"DELETE FROM effects WHERE project_id = @pid",
+	"DELETE FROM look_board_buttons WHERE look_board_id IN (" + purgeBoardIDs + ") OR look_id IN (" + purgeLookIDs + ")",
+	"DELETE FROM look_boards WHERE project_id = @pid",
+	"DELETE FROM cues WHERE cue_list_id IN (" + purgeCueListIDs + ") OR look_id IN (" + purgeLookIDs + ")",
+	"DELETE FROM cue_lists WHERE project_id = @pid",
+	"DELETE FROM fixture_values WHERE look_id IN (" + purgeLookIDs + ") OR fixture_id IN (" + purgeFixtureIDs + ")",
+	"DELETE FROM looks WHERE project_id = @pid",
+	"DELETE FROM fixture_group_members WHERE group_id IN (" + purgeGroupIDs + ") OR fixture_id IN (" + purgeFixtureIDs + ")",
+	"DELETE FROM fixture_groups WHERE project_id = @pid",
+	"DELETE FROM instance_channels WHERE fixture_id IN (" + purgeFixtureIDs + ")",
+	"DELETE FROM fixture_instances WHERE project_id = @pid",
+	"DELETE FROM preview_sessions WHERE project_id = @pid",
+	"DELETE FROM project_users WHERE project_id = @pid",
+	"DELETE FROM projects WHERE id = @pid",
+}
+
+// PermanentDelete permanently removes a project and every row that belongs to
+// it or points at one of its rows, child-first, in one transaction: undo
+// history, effects and their memberships, look boards and buttons, cue lists,
+// cues and cue effects, looks and their values, fixture groups and members,
+// fixture instances and their channels, preview sessions and project users.
+// Rows in other projects that reference this project's looks, fixtures or
+// effects are deleted too, so nothing dangles. Fixture definitions are global
+// and untouched. If any statement fails, nothing is deleted.
+//
+// The caller must check that the project exists and is already soft-deleted.
 func (r *ProjectRepository) PermanentDelete(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Unscoped().Delete(&models.Project{}, "id = ?", id).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, stmt := range projectPurgeStatements {
+			if err := tx.Exec(stmt, sql.Named("pid", id)).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // CountFixtures returns the number of fixtures in a project.
