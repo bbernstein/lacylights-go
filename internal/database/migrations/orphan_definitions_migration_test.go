@@ -1,6 +1,9 @@
 package migrations
 
 import (
+	"bytes"
+	"log"
+	"strings"
 	"testing"
 	"time"
 
@@ -606,6 +609,42 @@ func TestRepairOrphans_SettingsReadErrorRollsBack(t *testing.T) {
 // A stored precedence with an unknown or duplicate source is invalid, so the
 // default order (USER first) applies, exactly as FixtureSourcePrecedence
 // does for every other manufacturer/model lookup.
+// TestRepairOrphans_InvalidStoredPrecedenceLogsWarning pins that the repair
+// logs an invalid stored precedence (bad JSON, unknown or duplicate source)
+// before falling back to the default order, as
+// repositories.FixtureSourcePrecedence does, and stays quiet for a valid one.
+func TestRepairOrphans_InvalidStoredPrecedenceLogsWarning(t *testing.T) {
+	for name, tc := range map[string]struct {
+		value string
+		warn  bool
+	}{
+		"unknown":   {`["GDTF","BOGUS"]`, true},
+		"duplicate": {`["GDTF","GDTF"]`, true},
+		"bad json":  {`not json`, true},
+		"valid":     {`["USER","GDTF"]`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openRepairTestDB(t)
+			seedProject(t, db, "p1")
+			seedDef(t, db, "user", "Chauvet", "SlimPAR", models.FixtureSourceUser, 0)
+			mustCreate(t, db, &models.Setting{ID: "s1", Key: "fixture_source_precedence", Value: tc.value})
+			seedInstance(t, db, "fi1", "p1", "gone", "Chauvet", "SlimPAR", "")
+
+			var buf bytes.Buffer
+			prevOut, prevFlags := log.Writer(), log.Flags()
+			log.SetOutput(&buf)
+			log.SetFlags(0)
+			defer func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) }()
+
+			runRepair(t, db)
+			got := strings.Contains(buf.String(), "ignoring stored fixture_source_precedence")
+			if got != tc.warn {
+				t.Fatalf("warning logged = %v, want %v; log:\n%s", got, tc.warn, buf.String())
+			}
+		})
+	}
+}
+
 func TestRepairOrphans_InvalidStoredPrecedenceUsesDefault(t *testing.T) {
 	for name, value := range map[string]string{
 		"unknown":   `["GDTF","BOGUS"]`,

@@ -432,10 +432,12 @@ func RenumberModeChannels(tx *gorm.DB, modeID string) error {
 // validated and completed like repositories.FixtureSourcePrecedence: a
 // stored list with an unknown or duplicate name is invalid and yields the
 // default order; a valid list gets any missing default source appended in
-// default order. A missing table or row, or invalid JSON, also yields the
-// default order. A database error reading the setting is returned, as
-// FixtureSourcePrecedence does, so the repair rolls back instead of ranking
-// candidates by an order the admin did not choose.
+// default order. A missing table or row also yields the default order. An
+// invalid stored value (bad JSON, or an invalid list) is logged as a warning,
+// as FixtureSourcePrecedence logs it, and yields the default order. A
+// database error reading the setting is returned, as FixtureSourcePrecedence
+// does, so the repair rolls back instead of ranking candidates by an order
+// the admin did not choose.
 func readSourcePrecedence(tx *gorm.DB, hasSettings bool) ([]string, error) {
 	if !hasSettings {
 		return slices.Clone(models.DefaultFixtureSourcePrecedence), nil
@@ -450,20 +452,30 @@ func readSourcePrecedence(tx *gorm.DB, hasSettings bool) ([]string, error) {
 	}
 	var stored []string
 	if err := json.Unmarshal([]byte(values[0]), &stored); err != nil {
+		log.Printf("Warning: orphan fixture definition repair ignoring stored %s: %v", fixtureSourcePrecedenceSettingKey, err)
 		return slices.Clone(models.DefaultFixtureSourcePrecedence), nil
 	}
-	return completeSourcePrecedence(stored), nil
+	order, err := completeSourcePrecedence(stored)
+	if err != nil {
+		log.Printf("Warning: orphan fixture definition repair ignoring stored %s: %v", fixtureSourcePrecedenceSettingKey, err)
+		return slices.Clone(models.DefaultFixtureSourcePrecedence), nil
+	}
+	return order, nil
 }
 
-// completeSourcePrecedence mirrors repositories.ParseFixtureSourcePrecedence,
-// whose callers fall back to the default order on an error: any unknown or
-// duplicate source makes the whole list invalid, so the default order is
-// returned. Otherwise the missing defaults are appended in default order.
-func completeSourcePrecedence(order []string) []string {
+// completeSourcePrecedence mirrors repositories.ParseFixtureSourcePrecedence:
+// any unknown or duplicate source makes the whole list invalid and returns
+// an error (the caller then uses the default order, as the callers of
+// ParseFixtureSourcePrecedence do). Otherwise the missing defaults are
+// appended in default order.
+func completeSourcePrecedence(order []string) ([]string, error) {
 	out := make([]string, 0, len(models.DefaultFixtureSourcePrecedence))
 	for _, src := range order {
-		if !slices.Contains(models.DefaultFixtureSourcePrecedence, src) || slices.Contains(out, src) {
-			return slices.Clone(models.DefaultFixtureSourcePrecedence)
+		if !slices.Contains(models.DefaultFixtureSourcePrecedence, src) {
+			return nil, fmt.Errorf("unknown fixture source %q", src)
+		}
+		if slices.Contains(out, src) {
+			return nil, fmt.Errorf("fixture source %q listed more than once", src)
 		}
 		out = append(out, src)
 	}
@@ -472,7 +484,7 @@ func completeSourcePrecedence(order []string) []string {
 			out = append(out, src)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func deref(s *string) string {
