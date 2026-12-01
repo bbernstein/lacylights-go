@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/99designs/gqlgen/graphql/handler"
+	"github.com/99designs/gqlgen/graphql/handler/transport"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
@@ -17,9 +18,68 @@ import (
 )
 
 func TestNewWebsocketTransport_Config(t *testing.T) {
-	ws := newWebsocketTransport()
+	ws := newWebsocketTransport(nil)
 	if ws.KeepAlivePingInterval != 10*time.Second {
 		t.Errorf("KeepAlivePingInterval = %v, want 10s", ws.KeepAlivePingInterval)
+	}
+	if ws.InitFunc != nil {
+		t.Error("InitFunc should be nil when auth is disabled")
+	}
+}
+
+// TestNewWebsocketTransport_InitFuncRunsOnConnectionInit checks that the
+// init func given to newWebsocketTransport (the auth middleware's
+// WebsocketInitFunc when auth is enabled) is installed and receives the
+// client's connectionParams on connection_init.
+func TestNewWebsocketTransport_InitFuncRunsOnConnectionInit(t *testing.T) {
+	got := make(chan transport.InitPayload, 1)
+	initFunc := func(ctx context.Context, p transport.InitPayload) (context.Context, *transport.InitPayload, error) {
+		got <- p
+		return ctx, nil, nil
+	}
+
+	srv := handler.New(generated.NewExecutableSchema(generated.Config{
+		Resolvers: &resolvers.Resolver{},
+	}))
+	srv.AddTransport(newWebsocketTransport(initFunc))
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http"), &websocket.DialOptions{
+		Subprotocols: []string{"graphql-transport-ws"},
+	})
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer func() { _ = conn.CloseNow() }()
+
+	if err := wsjson.Write(ctx, conn, map[string]any{
+		"type":    "connection_init",
+		"payload": map[string]any{"authorization": "Bearer abc"},
+	}); err != nil {
+		t.Fatalf("write connection_init: %v", err)
+	}
+
+	var msg struct {
+		Type string `json:"type"`
+	}
+	if err := wsjson.Read(ctx, conn, &msg); err != nil {
+		t.Fatalf("read connection_ack: %v", err)
+	}
+	if msg.Type != "connection_ack" {
+		t.Fatalf("first message type = %q, want connection_ack", msg.Type)
+	}
+
+	select {
+	case p := <-got:
+		if p.Authorization() != "Bearer abc" {
+			t.Errorf("init payload authorization = %q, want %q", p.Authorization(), "Bearer abc")
+		}
+	default:
+		t.Fatal("InitFunc was not called on connection_init")
 	}
 }
 
@@ -30,7 +90,7 @@ func TestNewWebsocketTransport_Handshake(t *testing.T) {
 	srv := handler.New(generated.NewExecutableSchema(generated.Config{
 		Resolvers: &resolvers.Resolver{},
 	}))
-	srv.AddTransport(newWebsocketTransport())
+	srv.AddTransport(newWebsocketTransport(nil))
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 

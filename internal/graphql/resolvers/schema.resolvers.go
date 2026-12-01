@@ -75,7 +75,7 @@ func (r *cueEffectResolver) OnCueChange(ctx context.Context, obj *models.CueEffe
 
 // Project is the resolver for the project field.
 func (r *cueListResolver) Project(ctx context.Context, obj *models.CueList) (*models.Project, error) {
-	return r.ProjectRepo.FindByID(ctx, obj.ProjectID)
+	return r.projectForBackReference(ctx, obj.ProjectID)
 }
 
 // Cues is the resolver for the cues field.
@@ -300,7 +300,7 @@ func (r *fixtureDefinitionResolver) CreatedAt(ctx context.Context, obj *models.F
 
 // Project is the resolver for the project field.
 func (r *fixtureGroupResolver) Project(ctx context.Context, obj *models.FixtureGroup) (*models.Project, error) {
-	return r.ProjectRepo.FindByID(ctx, obj.ProjectID)
+	return r.projectForBackReference(ctx, obj.ProjectID)
 }
 
 // Fixtures is the resolver for the fixtures field.
@@ -395,7 +395,7 @@ func (r *fixtureInstanceResolver) Channels(ctx context.Context, obj *models.Fixt
 
 // Project is the resolver for the project field.
 func (r *fixtureInstanceResolver) Project(ctx context.Context, obj *models.FixtureInstance) (*models.Project, error) {
-	return r.ProjectRepo.FindByID(ctx, obj.ProjectID)
+	return r.projectForBackReference(ctx, obj.ProjectID)
 }
 
 // Tags is the resolver for the tags field.
@@ -512,7 +512,7 @@ func (r *instanceChannelResolver) FadeBehavior(ctx context.Context, obj *models.
 
 // Project is the resolver for the project field.
 func (r *lookResolver) Project(ctx context.Context, obj *models.Look) (*models.Project, error) {
-	return r.ProjectRepo.FindByID(ctx, obj.ProjectID)
+	return r.projectForBackReference(ctx, obj.ProjectID)
 }
 
 // FixtureValues is the resolver for the fixtureValues field.
@@ -540,7 +540,7 @@ func (r *lookResolver) UpdatedAt(ctx context.Context, obj *models.Look) (string,
 
 // Project is the resolver for the project field.
 func (r *lookBoardResolver) Project(ctx context.Context, obj *models.LookBoard) (*models.Project, error) {
-	return r.ProjectRepo.FindByID(ctx, obj.ProjectID)
+	return r.projectForBackReference(ctx, obj.ProjectID)
 }
 
 // Buttons is the resolver for the buttons field.
@@ -5341,7 +5341,7 @@ func (r *operationResolver) RelatedIds(ctx context.Context, obj *models.Operatio
 
 // Project is the resolver for the project field.
 func (r *previewSessionResolver) Project(ctx context.Context, obj *models.PreviewSession) (*models.Project, error) {
-	return r.ProjectRepo.FindByID(ctx, obj.ProjectID)
+	return r.projectForBackReference(ctx, obj.ProjectID)
 }
 
 // User is the resolver for the user field.
@@ -5475,6 +5475,19 @@ func (r *projectResolver) CueLists(ctx context.Context, obj *models.Project) ([]
 	return pointers, nil
 }
 
+// LookBoards is the resolver for the lookBoards field.
+func (r *projectResolver) LookBoards(ctx context.Context, obj *models.Project) ([]*models.LookBoard, error) {
+	boards, err := r.LookBoardRepo.FindByProjectID(ctx, obj.ID)
+	if err != nil {
+		return nil, err
+	}
+	pointers := make([]*models.LookBoard, len(boards))
+	for i := range boards {
+		pointers[i] = &boards[i]
+	}
+	return pointers, nil
+}
+
 // Users is the resolver for the users field.
 func (r *projectResolver) Users(ctx context.Context, obj *models.Project) ([]*models.ProjectUser, error) {
 	var users []models.ProjectUser
@@ -5501,7 +5514,7 @@ func (r *projectUserResolver) User(ctx context.Context, obj *models.ProjectUser)
 
 // Project is the resolver for the project field.
 func (r *projectUserResolver) Project(ctx context.Context, obj *models.ProjectUser) (*models.Project, error) {
-	return r.ProjectRepo.FindByID(ctx, obj.ProjectID)
+	return r.projectForBackReference(ctx, obj.ProjectID)
 }
 
 // Role is the resolver for the role field.
@@ -6318,7 +6331,30 @@ func (r *queryResolver) LookBoards(ctx context.Context, projectID string) ([]*mo
 
 // LookBoard is the resolver for the lookBoard field.
 func (r *queryResolver) LookBoard(ctx context.Context, id string) (*models.LookBoard, error) {
-	return r.LookBoardRepo.FindByID(ctx, id)
+	// Check authentication first so an unauthenticated caller cannot probe
+	// which board IDs exist.
+	groupIDs, err := r.getAccessibleGroupIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// nil = no filtering (auth off or system admin): unchanged behavior.
+	if groupIDs == nil {
+		return r.LookBoardRepo.FindByID(ctx, id)
+	}
+
+	board, err := r.LookBoardRepo.FindByID(ctx, id)
+	if err != nil || board == nil {
+		return nil, err
+	}
+	project, err := r.ProjectRepo.FindByIDWithGroupCheck(ctx, board.ProjectID, groupIDs)
+	if err != nil {
+		return nil, err
+	}
+	if project == nil {
+		// Hide existence, like Query.project.
+		return nil, nil
+	}
+	return board, nil
 }
 
 // LookBoardButton is the resolver for the lookBoardButton field.
@@ -7248,14 +7284,41 @@ func (r *queryResolver) CueListsByIds(ctx context.Context, ids []string) ([]*mod
 
 // LookBoardsByIds is the resolver for the lookBoardsByIds field.
 func (r *queryResolver) LookBoardsByIds(ctx context.Context, ids []string) ([]*models.LookBoard, error) {
+	// nil = no filtering (auth off or system admin).
+	groupIDs, err := r.getAccessibleGroupIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	var lookBoards []*models.LookBoard
+	// Per-call cache of project access, keyed by project ID. Only needed when
+	// results are filtered by group.
+	var projectAccessible map[string]bool
+	if groupIDs != nil {
+		projectAccessible = map[string]bool{}
+	}
 
 	for _, id := range ids {
 		var board models.LookBoard
 		result := r.db.WithContext(ctx).First(&board, "id = ?", id)
-		if result.Error == nil {
-			lookBoards = append(lookBoards, &board)
+		if result.Error != nil {
+			continue
 		}
+		if groupIDs != nil {
+			accessible, checked := projectAccessible[board.ProjectID]
+			if !checked {
+				project, perr := r.ProjectRepo.FindByIDWithGroupCheck(ctx, board.ProjectID, groupIDs)
+				if perr != nil {
+					return nil, perr
+				}
+				accessible = project != nil
+				projectAccessible[board.ProjectID] = accessible
+			}
+			if !accessible {
+				continue
+			}
+		}
+		lookBoards = append(lookBoards, &board)
 	}
 
 	return lookBoards, nil

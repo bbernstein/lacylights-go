@@ -1656,7 +1656,7 @@ type ProjectResolver interface {
 	Fixtures(ctx context.Context, obj *models.Project) ([]*models.FixtureInstance, error)
 	Looks(ctx context.Context, obj *models.Project) ([]*models.Look, error)
 	CueLists(ctx context.Context, obj *models.Project) ([]*models.CueList, error)
-
+	LookBoards(ctx context.Context, obj *models.Project) ([]*models.LookBoard, error)
 	Users(ctx context.Context, obj *models.Project) ([]*models.ProjectUser, error)
 }
 type ProjectUserResolver interface {
@@ -38657,11 +38657,11 @@ func (ec *executionContext) _Project_lookBoards(ctx context.Context, field graph
 			return ec.fieldContext_Project_lookBoards(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
-			return obj.LookBoards, nil
+			return ec.Resolvers.Project().LookBoards(ctx, obj)
 		},
 		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v []models.LookBoard) graphql.Marshaler {
-			return ec.marshalNLookBoard2ᚕgithubᚗcomᚋbbernsteinᚋlacylightsᚑgoᚋinternalᚋdatabaseᚋmodelsᚐLookBoardᚄ(ctx, selections, v)
+		func(ctx context.Context, selections ast.SelectionSet, v []*models.LookBoard) graphql.Marshaler {
+			return ec.marshalNLookBoard2ᚕᚖgithubᚗcomᚋbbernsteinᚋlacylightsᚑgoᚋinternalᚋdatabaseᚋmodelsᚐLookBoardᚄ(ctx, selections, v)
 		},
 		true,
 		true,
@@ -38671,8 +38671,8 @@ func (ec *executionContext) fieldContext_Project_lookBoards(_ context.Context, f
 	fc = &graphql.FieldContext{
 		Object:     "Project",
 		Field:      field,
-		IsMethod:   false,
-		IsResolver: false,
+		IsMethod:   true,
+		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return ec.childFields_LookBoard(ctx, field)
 		},
@@ -58106,10 +58106,11 @@ func (ec *executionContext) _Project(ctx context.Context, sel ast.SelectionSet, 
 					return ec._Project_cueLists(ctx, field, obj)
 				})
 		case "lookBoards":
-			out.Values[i] = ec._Project_lookBoards(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				atomic.AddUint32(&out.Invalids, 1)
-			}
+			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
+				true, true,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._Project_lookBoards(ctx, field, obj)
+				})
 		case "users":
 			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
 				true, true,
@@ -62272,26 +62273,6 @@ func (ec *executionContext) marshalNLook2ᚖgithubᚗcomᚋbbernsteinᚋlacyligh
 		return graphql.Null
 	}
 	return ec._Look(ctx, sel, v)
-}
-
-func (ec *executionContext) marshalNLookBoard2githubᚗcomᚋbbernsteinᚋlacylightsᚑgoᚋinternalᚋdatabaseᚋmodelsᚐLookBoard(ctx context.Context, sel ast.SelectionSet, v models.LookBoard) graphql.Marshaler {
-	return ec._LookBoard(ctx, sel, &v)
-}
-
-func (ec *executionContext) marshalNLookBoard2ᚕgithubᚗcomᚋbbernsteinᚋlacylightsᚑgoᚋinternalᚋdatabaseᚋmodelsᚐLookBoardᚄ(ctx context.Context, sel ast.SelectionSet, v []models.LookBoard) graphql.Marshaler {
-	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
-		fc := graphql.GetFieldContext(ctx)
-		fc.Result = &v[i]
-		return ec.marshalNLookBoard2githubᚗcomᚋbbernsteinᚋlacylightsᚑgoᚋinternalᚋdatabaseᚋmodelsᚐLookBoard(ctx, sel, v[i])
-	})
-
-	for _, e := range ret {
-		if e == graphql.Null {
-			return graphql.Null
-		}
-	}
-
-	return ret
 }
 
 func (ec *executionContext) marshalNLookBoard2ᚕᚖgithubᚗcomᚋbbernsteinᚋlacylightsᚑgoᚋinternalᚋdatabaseᚋmodelsᚐLookBoardᚄ(ctx context.Context, sel ast.SelectionSet, v []*models.LookBoard) graphql.Marshaler {

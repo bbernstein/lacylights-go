@@ -332,6 +332,9 @@ func main() {
 
 	// Initialize auth service if enabled
 	var authService *auth.Service
+	// wsInit authenticates GraphQL WebSocket connections from their
+	// connection_init payload; nil (no auth) leaves them unauthenticated.
+	var wsInit transport.WebsocketInitFunc
 	if cfg.AuthEnabled {
 		var err error
 		authService, err = auth.NewService(auth.Config{
@@ -365,6 +368,7 @@ func main() {
 		// Add auth middleware with DB access for device authentication
 		authMiddleware := authmiddleware.NewAuthMiddlewareWithDB(authService, db)
 		router.Use(authMiddleware.Authenticate)
+		wsInit = authMiddleware.WebsocketInitFunc()
 	} else {
 		log.Println("Auth service disabled")
 	}
@@ -391,7 +395,7 @@ func main() {
 	}))
 
 	// Configure transport handlers
-	srv.AddTransport(newWebsocketTransport())
+	srv.AddTransport(newWebsocketTransport(wsInit))
 	srv.AddTransport(transport.Options{})
 	srv.AddTransport(transport.GET{})
 	srv.AddTransport(transport.POST{})
@@ -466,8 +470,13 @@ func main() {
 //
 // Client messages are limited to gqlgen's default PayloadReadLimit of 1 MB
 // (gorilla had no limit); subscription documents are far smaller than that.
-func newWebsocketTransport() transport.Websocket {
+//
+// initFunc runs on each connection_init; with auth enabled it is the auth
+// middleware's WebsocketInitFunc, which authenticates the connection from its
+// connectionParams. nil (auth disabled) accepts every connection unchanged.
+func newWebsocketTransport(initFunc transport.WebsocketInitFunc) transport.Websocket {
 	return transport.Websocket{
+		InitFunc: initFunc,
 		Implementation: transport.CoderWebsocketImplementation{
 			AcceptOptions: websocket.AcceptOptions{
 				InsecureSkipVerify: true,
