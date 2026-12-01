@@ -2,6 +2,10 @@ package resolvers
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -9,9 +13,11 @@ import (
 	"github.com/lucsky/cuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/bbernstein/lacylights-go/internal/auth"
 	"github.com/bbernstein/lacylights-go/internal/auth/session"
+	"github.com/bbernstein/lacylights-go/internal/database"
 	"github.com/bbernstein/lacylights-go/internal/database/models"
 	"github.com/bbernstein/lacylights-go/internal/graphql/generated"
 	"github.com/bbernstein/lacylights-go/internal/middleware"
@@ -242,6 +248,214 @@ func TestRegisterDevice_EmptyName(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, result.Success)
 	assert.Contains(t, result.Message, "name is required")
+}
+
+// insertCompetingDevice inserts a device row with the given fingerprint
+// through the statement's own connection pool. In the in-memory test DB there
+// is a single connection and GORM's default transaction holds it during
+// Create, so the competing row must go through tx.Statement.ConnPool (the
+// open transaction) rather than a fresh query on resolver.db.
+func insertCompetingDevice(tx *gorm.DB, id, name, fingerprint string) {
+	now := time.Now()
+	_, err := tx.Statement.ConnPool.ExecContext(tx.Statement.Context,
+		"INSERT INTO devices (id, name, fingerprint, status, permissions, default_role, is_authorized, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		id, name, fingerprint, models.DeviceStatusPending, models.DevicePermissionsReadOnly, "PLAYER", false, now, now)
+	if err != nil {
+		_ = tx.AddError(fmt.Errorf("insert competing device: %w", err))
+	}
+}
+
+func countDevicesByFingerprint(t *testing.T, db *gorm.DB, fingerprint string) int64 {
+	t.Helper()
+	var count int64
+	require.NoError(t, db.Model(&models.Device{}).Where("fingerprint = ?", fingerprint).Count(&count).Error)
+	return count
+}
+
+// TestRegisterDevice_InsertConflictReturnsExisting deterministically
+// reproduces the check-then-insert race (go#101): another registration with
+// the same fingerprint lands between registerDevice's pre-check and its
+// INSERT. The call must return the winning row instead of a UNIQUE error.
+func TestRegisterDevice_InsertConflictReturnsExisting(t *testing.T) {
+	resolver, cleanup := setupDeviceAuthTestResolver(t, true, true)
+	defer cleanup()
+
+	const fp = "race-fingerprint"
+	competingID := cuid.New()
+	var once sync.Once
+	const cbName = "test:simulate_concurrent_register"
+	require.NoError(t, resolver.db.Callback().Create().Before("gorm:create").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement.Table != "devices" {
+			return
+		}
+		once.Do(func() { insertCompetingDevice(tx, competingID, "Winner", fp) })
+	}))
+	t.Cleanup(func() { _ = resolver.db.Callback().Create().Remove(cbName) })
+
+	res, err := resolver.registerDevice(context.Background(), fp, "Loser")
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.True(t, res.Success)
+	require.NotNil(t, res.Device)
+	assert.Equal(t, competingID, res.Device.ID)
+	assert.Equal(t, "Winner", res.Device.Name)
+	assert.Contains(t, res.Message, "already registered")
+	assert.Equal(t, int64(1), countDevicesByFingerprint(t, resolver.db, fp))
+}
+
+// TestRegisterDevice_ConcurrentSameFingerprint fires many simultaneous
+// registrations for one fingerprint (as when two MCP processes start
+// together) and expects every caller to get the same single device.
+func TestRegisterDevice_ConcurrentSameFingerprint(t *testing.T) {
+	resolver, cleanup := setupDeviceAuthTestResolver(t, true, true)
+	defer cleanup()
+
+	const fp = "conc-fp"
+	const n = 16
+	start := make(chan struct{})
+	results := make([]*generated.DeviceRegistrationResult, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = resolver.registerDevice(context.Background(), fp, fmt.Sprintf("dev-%d", i))
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var firstID string
+	for i := 0; i < n; i++ {
+		require.NoError(t, errs[i], "call %d", i)
+		require.NotNil(t, results[i], "call %d", i)
+		assert.True(t, results[i].Success, "call %d", i)
+		require.NotNil(t, results[i].Device, "call %d", i)
+		if i == 0 {
+			firstID = results[i].Device.ID
+		}
+		assert.Equal(t, firstID, results[i].Device.ID, "call %d", i)
+	}
+	assert.Equal(t, int64(1), countDevicesByFingerprint(t, resolver.db, fp))
+}
+
+// TestRegisterDevice_ConcurrentSameFingerprint_ProductionConfig runs the
+// concurrent registration against the production DB configuration: a file
+// DB in WAL mode with 10 connections and SkipDefaultTransaction, where the
+// single-connection in-memory test DB cannot reproduce the race.
+func TestRegisterDevice_ConcurrentSameFingerprint_ProductionConfig(t *testing.T) {
+	resolver, cleanup := setupDeviceAuthTestResolver(t, true, true)
+	defer cleanup()
+
+	prev := database.DB
+	db, err := database.Connect(database.Config{
+		URL:         "file:" + filepath.Join(t.TempDir(), "devices.db"),
+		MaxIdleConn: 5,
+		MaxOpenConn: 10,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+		database.DB = prev
+	})
+	require.NoError(t, db.AutoMigrate(&models.User{}, &models.Device{}))
+	resolver.db = db
+
+	const rounds = 20
+	const n = 32
+	for round := 0; round < rounds; round++ {
+		fp := fmt.Sprintf("prod-fp-%d", round)
+		start := make(chan struct{})
+		results := make([]*generated.DeviceRegistrationResult, n)
+		errs := make([]error, n)
+		var wg sync.WaitGroup
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				results[i], errs[i] = resolver.registerDevice(context.Background(), fp, fmt.Sprintf("dev-%d-%d", round, i))
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		var firstID string
+		for i := 0; i < n; i++ {
+			require.NoError(t, errs[i], "round %d call %d", round, i)
+			require.NotNil(t, results[i], "round %d call %d", round, i)
+			require.True(t, results[i].Success, "round %d call %d", round, i)
+			require.NotNil(t, results[i].Device, "round %d call %d", round, i)
+			if i == 0 {
+				firstID = results[i].Device.ID
+			}
+			require.Equal(t, firstID, results[i].Device.ID, "round %d call %d", round, i)
+		}
+		require.Equal(t, int64(1), countDevicesByFingerprint(t, db, fp), "round %d", round)
+	}
+}
+
+func TestRegisterDevice_InsertErrorStillReturned(t *testing.T) {
+	// Guard: also passes on main; proves real insert errors are still returned, not a regression test.
+	resolver, cleanup := setupDeviceAuthTestResolver(t, true, true)
+	defer cleanup()
+
+	const cbName = "test:fail_device_insert"
+	require.NoError(t, resolver.db.Callback().Create().Before("gorm:create").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement.Table == "devices" {
+			_ = tx.AddError(errors.New("disk I/O error"))
+		}
+	}))
+	t.Cleanup(func() { _ = resolver.db.Callback().Create().Remove(cbName) })
+
+	res, err := resolver.registerDevice(context.Background(), "io-error-fp", "Device")
+	assert.Nil(t, res)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to register device")
+	assert.Contains(t, err.Error(), "disk I/O error")
+}
+
+// TestRegisterDevice_ConflictRowVanishedReturnsError covers the edge where
+// the INSERT is skipped by the conflict but the winning row is gone by the
+// time of the re-read: the error must be returned, not a nil device.
+func TestRegisterDevice_ConflictRowVanishedReturnsError(t *testing.T) {
+	resolver, cleanup := setupDeviceAuthTestResolver(t, true, true)
+	defer cleanup()
+
+	const fp = "vanish-fingerprint"
+	var insertOnce, deleteOnce sync.Once
+	const beforeName = "test:vanish_insert_competing"
+	const afterName = "test:vanish_delete_competing"
+	require.NoError(t, resolver.db.Callback().Create().Before("gorm:create").Register(beforeName, func(tx *gorm.DB) {
+		if tx.Statement.Table != "devices" {
+			return
+		}
+		insertOnce.Do(func() { insertCompetingDevice(tx, cuid.New(), "Winner", fp) })
+	}))
+	require.NoError(t, resolver.db.Callback().Create().After("gorm:create").Register(afterName, func(tx *gorm.DB) {
+		if tx.Statement.Table != "devices" {
+			return
+		}
+		deleteOnce.Do(func() {
+			if _, err := tx.Statement.ConnPool.ExecContext(tx.Statement.Context, "DELETE FROM devices WHERE fingerprint = ?", fp); err != nil {
+				_ = tx.AddError(fmt.Errorf("delete competing device: %w", err))
+			}
+		})
+	}))
+	t.Cleanup(func() {
+		_ = resolver.db.Callback().Create().Remove(beforeName)
+		_ = resolver.db.Callback().Create().Remove(afterName)
+	})
+
+	res, err := resolver.registerDevice(context.Background(), fp, "Loser")
+	assert.Nil(t, res)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, gorm.ErrRecordNotFound), "got %v", err)
+	assert.Contains(t, err.Error(), "failed to register device")
 }
 
 // Tests for approveDevice

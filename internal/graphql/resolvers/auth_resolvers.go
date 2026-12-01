@@ -13,6 +13,7 @@ import (
 
 	"github.com/lucsky/cuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/bbernstein/lacylights-go/internal/auth"
 	"github.com/bbernstein/lacylights-go/internal/database/models"
@@ -765,11 +766,7 @@ func (r *Resolver) registerDevice(ctx context.Context, fingerprint string, name 
 	err := r.db.WithContext(ctx).Where("fingerprint = ?", fingerprint).First(&existingDevice).Error
 	if err == nil {
 		// Device already exists
-		return &generated.DeviceRegistrationResult{
-			Success: true,
-			Device:  &existingDevice,
-			Message: fmt.Sprintf("Device already registered with status: %s", existingDevice.Status),
-		}, nil
+		return existingDeviceResult(&existingDevice), nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
@@ -785,8 +782,25 @@ func (r *Resolver) registerDevice(ctx context.Context, fingerprint string, name 
 		DefaultRole: "PLAYER",
 	}
 
-	if err := r.db.WithContext(ctx).Create(&device).Error; err != nil {
-		return nil, fmt.Errorf("failed to register device: %w", err)
+	// The pre-check above and this INSERT are not atomic. When two clients
+	// register the same fingerprint at the same moment (for example two MCP
+	// processes starting together, lacylights-mcp#206 and #210), both can pass
+	// the pre-check and the loser's plain INSERT used to fail with a UNIQUE
+	// constraint error. ON CONFLICT(fingerprint) DO NOTHING makes the loser's
+	// INSERT a no-op instead; it then re-reads and returns the winning row,
+	// exactly as if its pre-check had found it.
+	result := r.db.WithContext(ctx).
+		Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "fingerprint"}}, DoNothing: true}).
+		Create(&device)
+	if result.Error != nil {
+		return nil, fmt.Errorf("failed to register device: %w", result.Error)
+	}
+	if result.RowsAffected == 0 {
+		var winner models.Device
+		if err := r.db.WithContext(ctx).Where("fingerprint = ?", fingerprint).First(&winner).Error; err != nil {
+			return nil, fmt.Errorf("failed to register device: %w", err)
+		}
+		return existingDeviceResult(&winner), nil
 	}
 
 	return &generated.DeviceRegistrationResult{
@@ -794,6 +808,17 @@ func (r *Resolver) registerDevice(ctx context.Context, fingerprint string, name 
 		Device:  &device,
 		Message: "Device registered successfully. Please wait for admin approval.",
 	}, nil
+}
+
+// existingDeviceResult builds the registerDevice result for a fingerprint that
+// is already registered, whether found by the pre-check or after losing a
+// concurrent INSERT race.
+func existingDeviceResult(d *models.Device) *generated.DeviceRegistrationResult {
+	return &generated.DeviceRegistrationResult{
+		Success: true,
+		Device:  d,
+		Message: fmt.Sprintf("Device already registered with status: %s", d.Status),
+	}
 }
 
 // approveDevice approves a pending device (admin only).
