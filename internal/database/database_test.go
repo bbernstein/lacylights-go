@@ -291,6 +291,36 @@ func TestConnectionDSN_ForeignKeysOn(t *testing.T) {
 	}
 }
 
+func TestConnectionDSN_URLForeignKeysPragmaOverriddenWhenOff(t *testing.T) {
+	for _, url := range []string{
+		"./x.db?_pragma=foreign_keys(1)",
+		"./x.db?_pragma=FOREIGN_KEYS(1)",
+	} {
+		got := connectionDSN(url, false)
+		if !strings.HasSuffix(got, "&_pragma=foreign_keys(0)") {
+			t.Errorf("connectionDSN(%q, false) = %q, want a trailing _pragma=foreign_keys(0)", url, got)
+		}
+	}
+	got := connectionDSN("./x.db?_pragma=foreign_keys(0)", true)
+	if !strings.HasSuffix(got, "&_pragma=foreign_keys(1)") {
+		t.Errorf("connectionDSN(true) = %q, want a trailing _pragma=foreign_keys(1)", got)
+	}
+}
+
+func TestConnect_URLTurnsForeignKeysOn_ConnectionStaysOff(t *testing.T) {
+	DB = nil
+	path := filepath.Join(t.TempDir(), "fk-url.db")
+	db, err := Connect(Config{URL: "file:" + path + "?_pragma=foreign_keys(1)", MaxIdleConn: 1, MaxOpenConn: 1})
+	if err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	t.Cleanup(func() { _ = Close() })
+
+	if v := foreignKeysPragma(t, db); v != 0 {
+		t.Fatalf("foreign_keys = %d, want 0 (Config.ForeignKeys is false)", v)
+	}
+}
+
 // insertOrphanChild creates a parent/child pair of tables with a declared
 // foreign key and inserts a child row whose parent does not exist.
 func insertOrphanChild(t *testing.T, db *gorm.DB) error {

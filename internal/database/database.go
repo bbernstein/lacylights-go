@@ -139,11 +139,18 @@ func buildDSN(dbPath string) string {
 //
 // Foreign keys stay off by default: table rebuilds and DROP TABLE during
 // schema migration must run with them off, because with them on DROP TABLE
-// runs an implicit DELETE that fires ON DELETE actions.
+// runs an implicit DELETE that fires ON DELETE actions. A DATABASE_URL may
+// set the foreign_keys pragma itself (for example
+// `file:./x.db?_pragma=foreign_keys(1)`). The driver runs `_pragma` values
+// in order, so when foreignKeys is false and the URL mentions foreign_keys,
+// a trailing `_pragma=foreign_keys(0)` overrides it. Otherwise the FK-off
+// startup phase would get an FK-on connection and refuse to migrate.
 func connectionDSN(dbPath string, foreignKeys bool) string {
 	dsn := buildDSN(dbPath) + "&_txlock=immediate"
 	if foreignKeys {
 		dsn += "&_pragma=foreign_keys(1)"
+	} else if strings.Contains(strings.ToLower(dbPath), "foreign_keys") {
+		dsn += "&_pragma=foreign_keys(0)"
 	}
 	return dsn
 }

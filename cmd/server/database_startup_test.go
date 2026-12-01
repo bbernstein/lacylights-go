@@ -517,6 +517,21 @@ func TestPrepareDatabase_FirstConnectFailure_ReturnsError(t *testing.T) {
 	assert.Equal(t, "Failed to connect to database: disk unavailable", err.Error())
 }
 
+// A DATABASE_URL that turns foreign keys on itself must still boot: the
+// first phase overrides the pragma to run the schema migrations with FKs
+// off, and the FK-on reconnect turns enforcement on.
+func TestPrepareDatabase_URLWithForeignKeysPragma_Boots(t *testing.T) {
+	cfg, _ := startupConfig(t)
+	cfg.DatabaseURL += "?_pragma=foreign_keys(1)"
+	logs := captureStartupLog(t)
+
+	db := bootDatabase(t, cfg)
+
+	assert.Equal(t, 1, foreignKeysPragma(t, db))
+	assert.Equal(t, canonicalForeignKeyRows(), listForeignKeys(t, db))
+	assert.Contains(t, logs.String(), "Foreign key enforcement ON")
+}
+
 // A shared in-memory DATABASE_URL must keep the schema that the first phase
 // migrated. Closing the pool would destroy the shared in-memory database and
 // the FK-on reconnect would open a new, empty one, so startup keeps the
