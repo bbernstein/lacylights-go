@@ -210,3 +210,29 @@ func TestEnforceForeignKeys_TaintSpreadsOnlyThroughKeptProjects(t *testing.T) {
 	assert.Zero(t, queryCount(t, db, "SELECT count(*) FROM looks WHERE id = 'l-t'"))
 	assert.Zero(t, queryCount(t, db, "SELECT count(*) FROM cues WHERE id = 'c-s'"))
 }
+
+// cleanupWhere keeps a tainted project's rows only from Deletes. That is
+// complete only while no canonical SetNull relation has its child table in a
+// project subtree (a table that a chain of canonical Delete relations ties
+// to projects). A SetNull added on such a table must extend the exclusion
+// first; this test fails until it does.
+func TestCanonicalForeignKeys_NoSetNullInProjectSubtree(t *testing.T) {
+	owned := map[string]bool{"projects": true}
+	for changed := true; changed; {
+		changed = false
+		for _, fk := range CanonicalForeignKeys {
+			if fk.Cleanup == CleanupDelete && owned[fk.ParentTable] && !owned[fk.Table] {
+				owned[fk.Table] = true
+				changed = true
+			}
+		}
+	}
+	require.True(t, owned["looks"], "the project subtree must include looks")
+	require.True(t, owned["instance_channels"], "the project subtree must include instance_channels")
+	for _, fk := range CanonicalForeignKeys {
+		if fk.Cleanup == CleanupSetNull && fk.Table != "projects" {
+			assert.False(t, owned[fk.Table],
+				"%s.%s is SetNull on a project-owned table; extend cleanupWhere's tainted-project exclusion to SetNull", fk.Table, fk.Column)
+		}
+	}
+}

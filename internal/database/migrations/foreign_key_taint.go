@@ -36,7 +36,9 @@ const taintKeepTable = "fk_cleanup_kept"
 // project (for example a row of an unknown table) does not taint either.
 type projectTaint struct {
 	// tainted maps each tainted purged project id to the number of rows
-	// of its subtree, which cleanup keeps.
+	// of its subtree, which cleanup keeps. Rows of other projects that a
+	// Delete relation ties to the subtree count too, and a row in two
+	// tainted subtrees counts in each (see ForeignKeyReport.Tainted).
 	tainted map[string]int64
 	// keepTables names the tables that have kept rows. Those rows are
 	// listed (table name, rowid) in temp.fk_cleanup_kept.

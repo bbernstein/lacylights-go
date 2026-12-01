@@ -43,8 +43,13 @@ type ForeignKeyReport struct {
 	Nulled        map[string]int64
 	Unresolved    map[string]int64
 	// Tainted maps each purged project whose orphan rows were all kept
-	// (see projectTaint) to the number of rows kept. Its rows are part of
-	// Unresolved.
+	// (see projectTaint) to the number of rows of its subtree that cleanup
+	// kept. The count includes rows that are not violations: the rows a
+	// kept fixture or look owns (instance channels, values), and rows of
+	// another project that a Delete relation ties to it (a live look's
+	// value on a kept fixture). A row in the subtrees of two tainted
+	// projects counts once for each. Only the violating rows are in
+	// Unresolved, so the two totals differ.
 	Tainted map[string]int64
 }
 
@@ -633,7 +638,8 @@ func CleanupForeignKeyViolations(tx *gorm.DB) (deleted, nulled, unresolved map[s
 }
 
 // cleanupResult is what cleanupForeignKeyViolations did. tainted maps each
-// tainted purged project id to the number of its rows that were kept.
+// tainted purged project id to the number of rows of its subtree that were
+// kept (see ForeignKeyReport.Tainted).
 type cleanupResult struct {
 	deleted, nulled, unresolved, tainted map[string]int64
 }
@@ -719,6 +725,13 @@ func cleanupPasses(tx *gorm.DB, keep map[string]bool) (deleted, nulled, unresolv
 // and for a Delete only rows that no Report child still uses (see
 // reportedReferenceGuards) and that belong to no tainted purged project
 // (keep names the tables that have such rows; see projectTaint).
+//
+// The tainted-project exclusion covers Deletes only. That is complete
+// because no SetNull relation has its child table in a project subtree:
+// the canonical SetNull columns are on user_groups, projects, sessions
+// and devices. TestCanonicalForeignKeys_NoSetNullInProjectSubtree pins
+// this; a SetNull added on a project-owned table must extend the
+// exclusion first.
 func cleanupWhere(tx *gorm.DB, rel resolvedRelation, keep map[string]bool) (string, error) {
 	child, col, parent := quoteIdent(rel.table), quoteIdent(rel.column), quoteIdent(rel.parent)
 	where := fmt.Sprintf("%s.%s IS NOT NULL AND NOT EXISTS (SELECT 1 FROM %s p WHERE p.`id` = %s.%s)",

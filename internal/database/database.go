@@ -145,6 +145,10 @@ func buildDSN(dbPath string) string {
 // in order, so when foreignKeys is false and the URL mentions foreign_keys,
 // a trailing `_pragma=foreign_keys(0)` overrides it. Otherwise the FK-off
 // startup phase would get an FK-on connection and refuse to migrate.
+//
+// `_txlock` is different: the driver reads only its first value, so a
+// DATABASE_URL that sets `_txlock` itself keeps that mode. That is an
+// explicit operator choice and is left alone; no platform sets it.
 func connectionDSN(dbPath string, foreignKeys bool) string {
 	dsn := buildDSN(dbPath) + "&_txlock=immediate"
 	if foreignKeys {
