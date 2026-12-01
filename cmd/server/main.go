@@ -202,6 +202,7 @@ func main() {
 	if _, err := ofl.ReclassifyLegacyImportsFromBundle(context.Background(), db); err != nil {
 		log.Printf("Warning: legacy OFL source backfill failed: %v", err)
 	}
+
 	// Backfill default layout canvas dimensions for existing projects
 	if err := backfillLayoutCanvasDimensions(db); err != nil {
 		log.Printf("Warning: layout canvas backfill failed: %v", err)

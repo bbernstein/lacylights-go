@@ -1050,7 +1050,9 @@ func (r *mutationResolver) CreateFixtureDefinition(ctx context.Context, input ge
 	channels, channelNameToID := buildChannelDefinitions(definition.ID, input.Channels)
 
 	// Build (and validate) the modes before writing anything, so a mode that
-	// references an unknown channel leaves no partial definition behind.
+	// references an unknown channel fails before any row is written. The
+	// writes below are still separate statements, not one transaction, so a
+	// write that fails part-way can leave a partial definition.
 	var modes []models.FixtureMode
 	var modeChannels []models.ModeChannel
 	if input.Modes.IsSet() {
