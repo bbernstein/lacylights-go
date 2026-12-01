@@ -4752,6 +4752,10 @@ func (r *mutationResolver) ExportProjectToEos(ctx context.Context, projectID str
 
 // UpdateSetting is the resolver for the updateSetting field.
 func (r *mutationResolver) UpdateSetting(ctx context.Context, input generated.UpdateSettingInput) (*models.Setting, error) {
+	// Server-wide settings (e.g. Art-Net broadcast address).
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	setting, err := r.SettingRepo.Upsert(ctx, input.Key, input.Value)
 	if err != nil {
 		return nil, err
@@ -4932,6 +4936,10 @@ func (r *mutationResolver) ResetAPTimeout(ctx context.Context) (bool, error) {
 // UpdateRepository is the resolver for the updateRepository field.
 // Updates a specific repository to a specific version
 func (r *mutationResolver) UpdateRepository(ctx context.Context, repository string, version *string) (*generated.UpdateResult, error) {
+	// A guard failure is a GraphQL error, never the UpdateResult envelope.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	result, err := r.VersionService.UpdateRepository(repository, version)
 	if err != nil {
 		errMsg := err.Error()
@@ -4957,6 +4965,9 @@ func (r *mutationResolver) UpdateRepository(ctx context.Context, repository stri
 // UpdateAllRepositories is the resolver for the updateAllRepositories field.
 // Updates all repositories to their latest versions
 func (r *mutationResolver) UpdateAllRepositories(ctx context.Context) ([]*generated.UpdateResult, error) {
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	results, err := r.VersionService.UpdateAllRepositories()
 	if err != nil {
 		return nil, err
@@ -4979,6 +4990,10 @@ func (r *mutationResolver) UpdateAllRepositories(ctx context.Context) ([]*genera
 
 // TriggerOFLImport is the resolver for the triggerOFLImport field.
 func (r *mutationResolver) TriggerOFLImport(ctx context.Context, options *generated.OFLImportOptionsInput) (*generated.OFLImportResult, error) {
+	// Server-wide background job; can update fixtures in use by every group.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	// Convert GraphQL input to service options
 	var opts *ofl.ImportOptions
 	if options != nil {
@@ -5032,6 +5047,9 @@ func (r *mutationResolver) TriggerOFLImport(ctx context.Context, options *genera
 
 // CancelOFLImport is the resolver for the cancelOFLImport field.
 func (r *mutationResolver) CancelOFLImport(ctx context.Context) (bool, error) {
+	if err := r.requireAdmin(ctx); err != nil {
+		return false, err
+	}
 	return r.OFLManager.CancelImport(), nil
 }
 
