@@ -216,15 +216,17 @@ func (a *ActiveEffect) IsComplete() bool {
 // isCompleteAt reports whether the effect has finished as of the given time.
 // The update loop evaluates completion against the same tick timestamp used to
 // compute the tick's channel values, so a crossfade is only retired after a
-// frame computed at progress == 1 has been written.
+// frame computed at progress == 1 has been written. OutputFade and
+// IntensityFade are judged at that same timestamp rather than the wall clock
+// (go#99), so completion agrees with the values written for the tick.
 func (a *ActiveEffect) isCompleteAt(now time.Time) bool {
 	// If output is fading to 0 and complete, effect is done
-	if a.OutputFade != nil && a.OutputFade.IsComplete() && a.OutputFade.EndValue == 0 {
+	if a.OutputFade != nil && a.OutputFade.isCompleteAt(now) && a.OutputFade.EndValue == 0 {
 		return true
 	}
 
 	// If intensity is fading to 0 and complete, effect is done
-	if a.IntensityFade != nil && a.IntensityFade.IsComplete() && a.IntensityFade.EndValue == 0 {
+	if a.IntensityFade != nil && a.IntensityFade.isCompleteAt(now) && a.IntensityFade.EndValue == 0 {
 		return true
 	}
 
@@ -258,20 +260,41 @@ func (a *ActiveEffect) progressAt(now time.Time) float64 {
 
 // GetCurrentIntensity returns the current intensity, accounting for any active fade.
 func (a *ActiveEffect) GetCurrentIntensity() float64 {
+	return a.intensityAt(time.Now())
+}
+
+// intensityAt returns the effect's intensity as of now (the update tick's
+// timestamp), accounting for any active fade.
+func (a *ActiveEffect) intensityAt(now time.Time) float64 {
 	if a.IntensityFade != nil {
-		return a.IntensityFade.CurrentValue()
+		return a.IntensityFade.valueAt(now)
 	}
 	return a.Intensity
 }
 
 // UpdateIntensityFromFade updates the intensity if there's an active fade.
 func (a *ActiveEffect) UpdateIntensityFromFade() {
-	if a.IntensityFade != nil {
-		a.Intensity = a.IntensityFade.CurrentValue()
-		if a.IntensityFade.IsComplete() {
-			a.IntensityFade = nil
-		}
+	a.updateIntensityFromFadeAt(time.Now())
+}
+
+// updateIntensityFromFadeAt updates the intensity from any active fade as of
+// now. It makes exactly one completion decision: when the fade is complete it
+// sets Intensity to exactly EndValue and clears IntensityFade. Previously the
+// value and the completion were read from two separate wall-clock samples, and
+// S_CURVE's eased endpoint is not exactly 1, so a finished fade to 0 could leave
+// Intensity a hair (or 0.669) above 0 with IntensityFade == nil. isCompleteAt's
+// "IntensityFade == nil && Intensity == 0" check could then never be satisfied
+// and the effect never retired (go#99).
+func (a *ActiveEffect) updateIntensityFromFadeAt(now time.Time) {
+	if a.IntensityFade == nil {
+		return
 	}
+	if a.IntensityFade.isCompleteAt(now) {
+		a.Intensity = a.IntensityFade.EndValue
+		a.IntensityFade = nil
+		return
+	}
+	a.Intensity = a.IntensityFade.valueAt(now)
 }
 
 // FadeIntensityTo starts a fade of the effect's intensity.
@@ -299,20 +322,20 @@ func (a *ActiveEffect) FadeBlendIn(fromValues map[ChannelKey]int, duration time.
 	}
 }
 
-// GetBlendFactor returns the current blend factor (0-1).
-// Returns 1.0 if no blend fade is active (effect at full contribution).
-func (a *ActiveEffect) GetBlendFactor() float64 {
+// blendFactorAt returns the blend factor (0-1) as of now (the update tick's
+// timestamp). Returns 1.0 if no blend fade is active (effect at full
+// contribution). A blend fade that is complete at now is cleared, together
+// with its from-values, so the value and the clean-up agree on one time.
+func (a *ActiveEffect) blendFactorAt(now time.Time) float64 {
 	if a.BlendFade == nil {
 		return 1.0
 	}
-	progress := a.BlendFade.CurrentValue() / 100.0
-	// Clean up completed blend fade
-	if a.BlendFade.IsComplete() {
+	if a.BlendFade.isCompleteAt(now) {
 		a.BlendFade = nil
 		a.BlendFromValues = nil
 		return 1.0
 	}
-	return progress
+	return a.BlendFade.valueAt(now) / 100.0
 }
 
 // IsBlending returns true if the effect is currently blending in.
@@ -348,10 +371,16 @@ func (a *ActiveEffect) FadeOutputTo(target float64, duration time.Duration, easi
 // Returns 1.0 if no output fade is active (effect at full contribution).
 // This is used during composition to blend effect output with underlying values.
 func (a *ActiveEffect) GetOutputContribution() float64 {
+	return a.outputContributionAt(time.Now())
+}
+
+// outputContributionAt returns the output contribution factor (0-1) as of now
+// (the update tick's timestamp). Returns 1.0 if no output fade is active.
+func (a *ActiveEffect) outputContributionAt(now time.Time) float64 {
 	if a.OutputFade == nil {
 		return 1.0
 	}
-	contribution := a.OutputFade.CurrentValue() / 100.0
+	contribution := a.OutputFade.valueAt(now) / 100.0
 	return clampFloat(contribution, 0, 1)
 }
 
