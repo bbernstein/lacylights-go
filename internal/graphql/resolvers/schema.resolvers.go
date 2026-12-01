@@ -1099,6 +1099,10 @@ func (r *mutationResolver) SetFixtureSourcePrecedence(ctx context.Context, order
 
 // CreateFixtureDefinition is the resolver for the createFixtureDefinition field.
 func (r *mutationResolver) CreateFixtureDefinition(ctx context.Context, input generated.CreateFixtureDefinitionInput) (*models.FixtureDefinition, error) {
+	// Definitions are global; any authenticated caller may add one.
+	if err := r.requireAuthenticated(ctx); err != nil {
+		return nil, err
+	}
 	// Check if a user definition with the same manufacturer/model already
 	// exists. Definitions from other sources (OFL, GDTF, ...) may share it.
 	existing, err := r.FixtureRepo.FindDefinitionBySourceManufacturerModel(ctx, models.FixtureSourceUser, input.Manufacturer, input.Model)
@@ -1200,6 +1204,10 @@ func (r *mutationResolver) CreateFixtureDefinition(ctx context.Context, input ge
 // Imports a fixture definition from OFL (Open Fixture Library) JSON format.
 // Automatically detects and sets FadeBehavior and IsDiscrete based on channel types.
 func (r *mutationResolver) ImportOFLFixture(ctx context.Context, input generated.ImportOFLFixtureInput) (*models.FixtureDefinition, error) {
+	// replace=true stays at authenticated (Phase 2 ruling; GDTF precedent).
+	if err := r.requireAuthenticated(ctx); err != nil {
+		return nil, err
+	}
 	replace := false
 	if replacePtr := input.Replace.Value(); replacePtr != nil {
 		replace = *replacePtr
@@ -1216,6 +1224,10 @@ func (r *mutationResolver) ImportGdtfFixtures(ctx context.Context, files []*gene
 
 // UpdateFixtureDefinition is the resolver for the updateFixtureDefinition field.
 func (r *mutationResolver) UpdateFixtureDefinition(ctx context.Context, id string, input generated.CreateFixtureDefinitionInput) (*models.FixtureDefinition, error) {
+	// Rewrites a global definition shared by every group's projects.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	// Find existing definition
 	definition, err := r.FixtureRepo.FindDefinitionByID(ctx, id)
 	if err != nil {
@@ -1289,6 +1301,9 @@ func (r *mutationResolver) UpdateFixtureDefinition(ctx context.Context, id strin
 
 // DeleteFixtureDefinition is the resolver for the deleteFixtureDefinition field.
 func (r *mutationResolver) DeleteFixtureDefinition(ctx context.Context, id string) (bool, error) {
+	if err := r.requireAdmin(ctx); err != nil {
+		return false, err
+	}
 	// Find existing definition
 	definition, err := r.FixtureRepo.FindDefinitionByID(ctx, id)
 	if err != nil {
@@ -1322,6 +1337,9 @@ func (r *mutationResolver) DeleteFixtureDefinition(ctx context.Context, id strin
 
 // BulkCreateFixtureDefinitions is the resolver for the bulkCreateFixtureDefinitions field.
 func (r *mutationResolver) BulkCreateFixtureDefinitions(ctx context.Context, input generated.BulkFixtureDefinitionCreateInput) ([]*models.FixtureDefinition, error) {
+	if err := r.requireAuthenticated(ctx); err != nil {
+		return nil, err
+	}
 	var createdDefinitions []*models.FixtureDefinition
 
 	for _, defInput := range input.Definitions {
@@ -1337,6 +1355,9 @@ func (r *mutationResolver) BulkCreateFixtureDefinitions(ctx context.Context, inp
 
 // BulkUpdateFixtureDefinitions is the resolver for the bulkUpdateFixtureDefinitions field.
 func (r *mutationResolver) BulkUpdateFixtureDefinitions(ctx context.Context, input generated.BulkFixtureDefinitionUpdateInput) ([]*models.FixtureDefinition, error) {
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	var updatedDefinitions []*models.FixtureDefinition
 
 	for _, item := range input.Definitions {
@@ -1372,6 +1393,9 @@ func (r *mutationResolver) BulkUpdateFixtureDefinitions(ctx context.Context, inp
 
 // BulkDeleteFixtureDefinitions is the resolver for the bulkDeleteFixtureDefinitions field.
 func (r *mutationResolver) BulkDeleteFixtureDefinitions(ctx context.Context, definitionIds []string) (*generated.BulkDeleteResult, error) {
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	var deletedIds []string
 
 	for _, defID := range definitionIds {
