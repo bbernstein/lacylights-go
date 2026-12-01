@@ -101,20 +101,36 @@ type LookSnapshot struct {
 }
 
 // FixtureInstanceSnapshot captures the complete state of a fixture instance.
+//
+// EffectFixtures / EffectChannels hold the fixture's effect memberships,
+// which FixtureRepository.Delete removes; undo of the delete restores them.
+// Snapshots recorded before these fields existed lack the keys, unmarshal
+// them as nil, and restore nothing extra.
 type FixtureInstanceSnapshot struct {
-	Fixture  *models.FixtureInstance `json:"fixture"`
-	Channels []models.InstanceChannel `json:"channels"`
+	Fixture        *models.FixtureInstance  `json:"fixture"`
+	Channels       []models.InstanceChannel `json:"channels"`
+	EffectFixtures []models.EffectFixture   `json:"effectFixtures,omitempty"`
+	EffectChannels []models.EffectChannel   `json:"effectChannels,omitempty"`
 }
 
 // CueSnapshot captures the complete state of a cue.
+//
+// CueEffects holds the cue's cue_effects rows, which CueRepository.Delete
+// removes; undo of the delete restores them (nil in older snapshots).
 type CueSnapshot struct {
-	Cue *models.Cue `json:"cue"`
+	Cue        *models.Cue        `json:"cue"`
+	CueEffects []models.CueEffect `json:"cueEffects,omitempty"`
 }
 
 // CueListSnapshot captures the complete state of a cue list.
+//
+// CueEffects holds the cue_effects rows of the captured cues, which
+// CueListRepository.Delete removes; undo restores them for cues it has to
+// recreate (nil in older snapshots).
 type CueListSnapshot struct {
-	CueList *models.CueList `json:"cueList"`
-	Cues    []models.Cue    `json:"cues"`
+	CueList    *models.CueList    `json:"cueList"`
+	Cues       []models.Cue       `json:"cues"`
+	CueEffects []models.CueEffect `json:"cueEffects,omitempty"`
 }
 
 // LookBoardSnapshot captures the complete state of a look board.
@@ -560,6 +576,11 @@ func (s *Service) applyFixtureSnapshot(ctx context.Context, snapshotJSON string,
 		if err := s.fixtureRepo.CreateWithChannels(ctx, snapshot.Fixture, snapshot.Channels); err != nil {
 			return "", fmt.Errorf("failed to recreate fixture: %w", err)
 		}
+		// FixtureRepository.Delete removed the fixture's effect memberships;
+		// put back the ones whose effect still exists.
+		if err := s.effectRepo.RestoreEffectMemberships(ctx, snapshot.EffectFixtures, snapshot.EffectChannels); err != nil {
+			return "", fmt.Errorf("failed to restore effect memberships for undo: %w", err)
+		}
 	} else {
 		// Fixture exists - update it and its channels
 		if err := s.fixtureRepo.Update(ctx, snapshot.Fixture); err != nil {
@@ -614,9 +635,13 @@ func (s *Service) applyCueSnapshot(ctx context.Context, snapshotJSON string, opT
 	}
 
 	if existingCue == nil {
-		// Cue was deleted - recreate it
+		// Cue was deleted - recreate it, then its cue_effects (which
+		// CueRepository.Delete removed).
 		if err := s.cueRepo.Create(ctx, snapshot.Cue); err != nil {
 			return "", fmt.Errorf("failed to recreate cue: %w", err)
+		}
+		if err := s.effectRepo.RestoreCueEffects(ctx, snapshot.CueEffects); err != nil {
+			return "", fmt.Errorf("failed to restore cue effects for undo: %w", err)
 		}
 	} else {
 		// Cue exists - update it
@@ -680,6 +705,10 @@ func (s *Service) applyCueListSnapshot(ctx context.Context, snapshotJSON string,
 				return "", fmt.Errorf("failed to recreate cue: %w", err)
 			}
 		}
+		// Then their cue_effects, which CueListRepository.Delete removed.
+		if err := s.effectRepo.RestoreCueEffects(ctx, snapshot.CueEffects); err != nil {
+			return "", fmt.Errorf("failed to restore cue effects for undo: %w", err)
+		}
 	} else {
 		// Cue list exists - update it
 		if err := s.cueListRepo.Update(ctx, snapshot.CueList); err != nil {
@@ -692,7 +721,9 @@ func (s *Service) applyCueListSnapshot(ctx context.Context, snapshotJSON string,
 			snapshotCueIDs[cue.ID] = true
 		}
 
-		// Update or create cues from snapshot
+		// Update or create cues from snapshot. Only recreated cues get their
+		// cue_effects back; existing cues keep their current cue_effects.
+		recreatedCueIDs := make(map[string]bool)
 		for i := range snapshot.Cues {
 			cue := &snapshot.Cues[i]
 			existingCue, err := s.cueRepo.FindByID(ctx, cue.ID)
@@ -709,7 +740,17 @@ func (s *Service) applyCueListSnapshot(ctx context.Context, snapshotJSON string,
 				if err := s.cueRepo.Create(ctx, cue); err != nil {
 					return "", fmt.Errorf("failed to recreate cue: %w", err)
 				}
+				recreatedCueIDs[cue.ID] = true
 			}
+		}
+		var recreatedCueEffects []models.CueEffect
+		for _, ce := range snapshot.CueEffects {
+			if recreatedCueIDs[ce.CueID] {
+				recreatedCueEffects = append(recreatedCueEffects, ce)
+			}
+		}
+		if err := s.effectRepo.RestoreCueEffects(ctx, recreatedCueEffects); err != nil {
+			return "", fmt.Errorf("failed to restore cue effects for undo: %w", err)
 		}
 
 		// Delete any cues that exist in the DB but are not in the snapshot
@@ -1027,9 +1068,16 @@ func (s *Service) CaptureFixtureState(ctx context.Context, fixtureID string) (*F
 		return nil, err
 	}
 
+	effectFixtures, effectChannels, err := s.effectRepo.FindEffectMembershipsByFixtureID(ctx, fixtureID)
+	if err != nil {
+		return nil, err
+	}
+
 	return &FixtureInstanceSnapshot{
-		Fixture:  fixture,
-		Channels: channels,
+		Fixture:        fixture,
+		Channels:       channels,
+		EffectFixtures: effectFixtures,
+		EffectChannels: effectChannels,
 	}, nil
 }
 
@@ -1070,8 +1118,14 @@ func (s *Service) CaptureCueState(ctx context.Context, cueID string) (*CueSnapsh
 		return nil, nil
 	}
 
+	cueEffects, err := s.effectRepo.FindCueEffectsByCueIDs(ctx, []string{cueID})
+	if err != nil {
+		return nil, err
+	}
+
 	return &CueSnapshot{
-		Cue: cue,
+		Cue:        cue,
+		CueEffects: cueEffects,
 	}, nil
 }
 
@@ -1090,9 +1144,19 @@ func (s *Service) CaptureCueListState(ctx context.Context, cueListID string) (*C
 		return nil, err
 	}
 
+	cueIDs := make([]string, len(cues))
+	for i := range cues {
+		cueIDs[i] = cues[i].ID
+	}
+	cueEffects, err := s.effectRepo.FindCueEffectsByCueIDs(ctx, cueIDs)
+	if err != nil {
+		return nil, err
+	}
+
 	return &CueListSnapshot{
-		CueList: cueList,
-		Cues:    cues,
+		CueList:    cueList,
+		Cues:       cues,
+		CueEffects: cueEffects,
 	}, nil
 }
 

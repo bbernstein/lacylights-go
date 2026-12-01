@@ -3,10 +3,12 @@ package repositories
 import (
 	"context"
 	"errors"
+	"sort"
 
 	"github.com/bbernstein/lacylights-go/internal/database/models"
 	"github.com/lucsky/cuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // EffectRepository handles effect data access.
@@ -408,4 +410,210 @@ func (r *EffectRepository) FindEffectFixtureByID(ctx context.Context, id string)
 		return nil, result.Error
 	}
 	return &effectFixture, nil
+}
+
+// ---------------------------------
+// Undo capture / restore helpers
+// ---------------------------------
+
+// FindEffectMembershipsByFixtureID returns the effect_fixtures rows of a
+// fixture and the effect_channels rows that belong to them, each ordered by
+// id. Associations are not preloaded, so the rows marshal flat into undo
+// snapshots.
+func (r *EffectRepository) FindEffectMembershipsByFixtureID(ctx context.Context, fixtureID string) ([]models.EffectFixture, []models.EffectChannel, error) {
+	db := r.db.WithContext(ctx)
+	var fixtures []models.EffectFixture
+	if err := db.Where("fixture_id = ?", fixtureID).Order("id ASC").Find(&fixtures).Error; err != nil {
+		return nil, nil, err
+	}
+	if len(fixtures) == 0 {
+		return fixtures, nil, nil
+	}
+	ids := make([]string, len(fixtures))
+	for i := range fixtures {
+		ids[i] = fixtures[i].ID
+	}
+	var channels []models.EffectChannel
+	for _, chunk := range chunkIDs(ids) {
+		var rows []models.EffectChannel
+		if err := db.Where("effect_fixture_id IN ?", chunk).Order("id ASC").Find(&rows).Error; err != nil {
+			return nil, nil, err
+		}
+		channels = append(channels, rows...)
+	}
+	sort.Slice(channels, func(i, j int) bool { return channels[i].ID < channels[j].ID })
+	return fixtures, channels, nil
+}
+
+// FindCueEffectsByCueIDs returns the cue_effects rows of the given cues,
+// ordered by id, without preloaded associations. It returns nil, nil for
+// empty input.
+func (r *EffectRepository) FindCueEffectsByCueIDs(ctx context.Context, cueIDs []string) ([]models.CueEffect, error) {
+	if len(cueIDs) == 0 {
+		return nil, nil
+	}
+	var out []models.CueEffect
+	for _, chunk := range chunkIDs(cueIDs) {
+		var rows []models.CueEffect
+		if err := r.db.WithContext(ctx).Where("cue_id IN ?", chunk).Order("id ASC").Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// rowExists reports whether model has at least one row matching where/args.
+func rowExists(tx *gorm.DB, model any, where string, args ...any) (bool, error) {
+	var n int64
+	if err := tx.Model(model).Where(where, args...).Limit(1).Count(&n).Error; err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// RestoreEffectMemberships re-inserts effect_fixtures and effect_channels
+// rows captured for undo, keeping their original IDs, in one transaction.
+// An effect_fixture is inserted only if its effect and fixture exist, no row
+// has its ID, and no row already links the same (effect_id, fixture_id). A
+// channel is inserted only if its effect_fixture row exists (after the
+// fixture inserts) and no row has its ID. Empty input is a no-op that never
+// touches the database, so snapshots recorded before these fields existed
+// still apply.
+func (r *EffectRepository) RestoreEffectMemberships(ctx context.Context, fixtures []models.EffectFixture, channels []models.EffectChannel) error {
+	if len(fixtures) == 0 && len(channels) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for i := range fixtures {
+			ef := fixtures[i]
+			ok, err := canRestoreEffectFixture(tx, &ef)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			ef.Fixture = nil
+			ef.Channels = nil
+			if err := tx.Omit(clause.Associations).Create(&ef).Error; err != nil {
+				return err
+			}
+		}
+		for i := range channels {
+			ec := channels[i]
+			parent, err := rowExists(tx, &models.EffectFixture{}, "id = ?", ec.EffectFixtureID)
+			if err != nil {
+				return err
+			}
+			if !parent {
+				continue
+			}
+			taken, err := rowExists(tx, &models.EffectChannel{}, "id = ?", ec.ID)
+			if err != nil {
+				return err
+			}
+			if taken {
+				continue
+			}
+			if err := tx.Omit(clause.Associations).Create(&ec).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// canRestoreEffectFixture reports whether ef's parents exist and neither its
+// ID nor its (effect_id, fixture_id) pair is already present.
+func canRestoreEffectFixture(tx *gorm.DB, ef *models.EffectFixture) (bool, error) {
+	checks := []struct {
+		model any
+		where string
+		args  []any
+		want  bool
+	}{
+		{&models.Effect{}, "id = ?", []any{ef.EffectID}, true},
+		{&models.FixtureInstance{}, "id = ?", []any{ef.FixtureID}, true},
+		{&models.EffectFixture{}, "id = ?", []any{ef.ID}, false},
+		{&models.EffectFixture{}, "effect_id = ? AND fixture_id = ?", []any{ef.EffectID, ef.FixtureID}, false},
+	}
+	for _, c := range checks {
+		exists, err := rowExists(tx, c.model, c.where, c.args...)
+		if err != nil {
+			return false, err
+		}
+		if exists != c.want {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// RestoreCueEffects re-inserts cue_effects rows captured for undo, keeping
+// their original IDs, in one transaction. A row is inserted only if its cue
+// and effect exist, no row has its ID, and no row already links the same
+// (cue_id, effect_id). Rows are inserted from a column map, not a struct:
+// the default:100.0 / default:1.0 tags would make GORM store a zero
+// Intensity or Speed as the default. Empty input is a no-op that never
+// touches the database.
+func (r *EffectRepository) RestoreCueEffects(ctx context.Context, cueEffects []models.CueEffect) error {
+	if len(cueEffects) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for i := range cueEffects {
+			ce := cueEffects[i]
+			ok, err := canRestoreCueEffect(tx, &ce)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			row := map[string]any{
+				"id":            ce.ID,
+				"cue_id":        ce.CueID,
+				"effect_id":     ce.EffectID,
+				"intensity":     ce.Intensity,
+				"speed":         ce.Speed,
+				"on_cue_change": ce.OnCueChange,
+			}
+			// A zero CreatedAt is left out so autoCreateTime fills it.
+			if !ce.CreatedAt.IsZero() {
+				row["created_at"] = ce.CreatedAt
+			}
+			if err := tx.Model(&models.CueEffect{}).Create(row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// canRestoreCueEffect reports whether ce's parents exist and neither its ID
+// nor its (cue_id, effect_id) pair is already present.
+func canRestoreCueEffect(tx *gorm.DB, ce *models.CueEffect) (bool, error) {
+	checks := []struct {
+		model any
+		where string
+		args  []any
+		want  bool
+	}{
+		{&models.Cue{}, "id = ?", []any{ce.CueID}, true},
+		{&models.Effect{}, "id = ?", []any{ce.EffectID}, true},
+		{&models.CueEffect{}, "id = ?", []any{ce.ID}, false},
+		{&models.CueEffect{}, "cue_id = ? AND effect_id = ?", []any{ce.CueID, ce.EffectID}, false},
+	}
+	for _, c := range checks {
+		exists, err := rowExists(tx, c.model, c.where, c.args...)
+		if err != nil {
+			return false, err
+		}
+		if exists != c.want {
+			return false, nil
+		}
+	}
+	return true, nil
 }
