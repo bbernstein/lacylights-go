@@ -68,6 +68,13 @@ func calculateCrossfadeValuesAt(active *ActiveEffect, now time.Time) map[Channel
 
 	// Apply easing to progress
 	easedProgress := ApplyEasing(progress, active.Effect.EasingType)
+	// Snap the final frame to the exact target. S_CURVE is an un-normalised
+	// sigmoid that eases 1 to ~0.9933, so without this a completed crossfade
+	// would be written (and then retired) short of its target. ApplyEasing
+	// itself is left unchanged to keep parity with fe src/utils/easing.ts.
+	if progress >= 1 {
+		easedProgress = 1
+	}
 
 	values := make(map[ChannelKey]int)
 

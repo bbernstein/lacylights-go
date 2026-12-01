@@ -178,3 +178,30 @@ func TestActiveEffect_ProgressAndCompletionAt(t *testing.T) {
 		t.Error("static effect with intensity should never complete by time")
 	}
 }
+
+// TestProcessModulation_SCurveCrossfadeReachesTarget verifies that an S_CURVE
+// crossfade writes its exact target on the final frame before it is retired.
+//
+// EasingSCurve is an un-normalised sigmoid: ApplyEasing(1, EasingSCurve) is
+// ~0.9933, not 1, so without a completion snap a 0 -> 200 crossfade wrote 198
+// on its final tick and was then removed, leaving the channel two steps short
+// of its target forever.
+func TestProcessModulation_SCurveCrossfadeReachesTarget(t *testing.T) {
+	engine, get, start := startManualFade(t, nil,
+		[]LookChannel{{Universe: 1, Channel: 1, Value: 200}}, time.Second, EasingSCurve)
+
+	// Midpoint: S_CURVE(0.5) == 0.5, so the snap must not change mid-fade values.
+	engine.processModulationAt(start.Add(500 * time.Millisecond))
+	if v := get(1); v != 100 {
+		t.Errorf("S_CURVE crossfade at its midpoint should be 100, got %d", v)
+	}
+
+	// Final tick: exact target, then the crossfade is retired.
+	engine.processModulationAt(start.Add(time.Second))
+	if v := get(1); v != 200 {
+		t.Errorf("S_CURVE crossfade should be exactly at target 200 after final tick, got %d", v)
+	}
+	if n := activeEffectCount(engine); n != 0 {
+		t.Errorf("crossfade should be removed after its final tick, active effects = %d", n)
+	}
+}
