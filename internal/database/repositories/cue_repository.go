@@ -54,9 +54,18 @@ func (r *CueListRepository) Update(ctx context.Context, cueList *models.CueList)
 	return r.db.WithContext(ctx).Save(cueList).Error
 }
 
-// Delete deletes a cue list by ID.
+// Delete removes the cue list and its cues in one transaction. SQLite foreign
+// keys are off and models.Cue has no GORM association, so nothing else
+// cascades; the undo service calls this directly, and leftover cues would
+// collide on cues.id when a snapshot recreates the list (go#119).
+// cue_effects rows are not removed here (tracked in #121).
 func (r *CueListRepository) Delete(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Delete(&models.CueList{}, "id = ?", id).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&models.Cue{}, "cue_list_id = ?", id).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&models.CueList{}, "id = ?", id).Error
+	})
 }
 
 // GetCues returns all cues in a cue list.

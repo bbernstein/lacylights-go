@@ -188,3 +188,80 @@ func TestService_UndoRedo_FixtureInstanceDelete_UndoRedoUndo(t *testing.T) {
 	mustUndo(t, ctx, service, project.ID, "undo delete again")
 	assertFixtureRestored(t, ctx, service, fixture.ID, channel, "undo delete again")
 }
+
+// assertCueListRestored checks that the cue list exists and has exactly the
+// one original cue with its original ID, CueNumber, Name and LookID.
+func assertCueListRestored(t *testing.T, ctx context.Context, service *Service, cueListID string, want *models.Cue, step string) {
+	t.Helper()
+	got, err := service.cueListRepo.FindByID(ctx, cueListID)
+	if err != nil {
+		t.Fatalf("%s: FindByID: %v", step, err)
+	}
+	if got == nil {
+		t.Fatalf("%s: cue list %s should exist", step, cueListID)
+	}
+	cues, err := service.cueRepo.FindByCueListID(ctx, cueListID)
+	if err != nil {
+		t.Fatalf("%s: FindByCueListID: %v", step, err)
+	}
+	if len(cues) != 1 {
+		t.Fatalf("%s: cues = %d, want 1: %+v", step, len(cues), cues)
+	}
+	c := cues[0]
+	if c.ID != want.ID || c.CueNumber != want.CueNumber || c.Name != want.Name || c.LookID != want.LookID {
+		t.Fatalf("%s: cue = %+v, want ID=%s CueNumber=%v Name=%s LookID=%s",
+			step, c, want.ID, want.CueNumber, want.Name, want.LookID)
+	}
+}
+
+func TestService_UndoRedo_CueListDelete_UndoRedoUndo(t *testing.T) {
+	db, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	service := createTestService(t, db)
+	ctx := context.Background()
+	project := createTestProject(t, db)
+
+	look := createTestLook(t, db, project.ID)
+	cueList := createTestCueList(t, db, project.ID)
+	cue := createTestCue(t, db, cueList.ID, look.ID)
+
+	prev, err := service.CaptureCueListState(ctx, cueList.ID)
+	if err != nil {
+		t.Fatalf("CaptureCueListState: %v", err)
+	}
+	if prev == nil || len(prev.Cues) != 1 {
+		t.Fatalf("snapshot should include the cue list and 1 cue, got %+v", prev)
+	}
+
+	// Delete the way the resolver does: cues first, then the cue list.
+	if err := db.Delete(&models.Cue{}, "cue_list_id = ?", cueList.ID).Error; err != nil {
+		t.Fatalf("Failed to delete cues: %v", err)
+	}
+	if err := db.Delete(cueList).Error; err != nil {
+		t.Fatalf("Failed to delete cue list: %v", err)
+	}
+
+	if err := service.RecordOperation(ctx, project.ID, OperationTypeDelete, EntityTypeCueList,
+		cueList.ID, "Deleted cue list with cues", prev, nil, nil); err != nil {
+		t.Fatalf("RecordOperation: %v", err)
+	}
+
+	mustUndo(t, ctx, service, project.ID, "undo delete")
+	assertCueListRestored(t, ctx, service, cueList.ID, cue, "undo delete")
+
+	mustRedo(t, ctx, service, project.ID, "redo delete")
+	got, err := service.cueListRepo.FindByID(ctx, cueList.ID)
+	if err != nil {
+		t.Fatalf("redo delete: FindByID: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("redo delete: cue list %s should be gone", cueList.ID)
+	}
+	if n := countRows(t, db, &models.Cue{}, "cue_list_id = ?", cueList.ID); n != 0 {
+		t.Errorf("redo delete: orphan cues for cue list = %d, want 0", n)
+	}
+
+	mustUndo(t, ctx, service, project.ID, "undo delete again")
+	assertCueListRestored(t, ctx, service, cueList.ID, cue, "undo delete again")
+}
