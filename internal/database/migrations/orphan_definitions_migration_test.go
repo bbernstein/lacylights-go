@@ -726,10 +726,10 @@ func TestRepairOrphans_DuplicateInstanceOffsetsDoNotBlockRepair(t *testing.T) {
 	}
 }
 
-// An instance whose channel offsets have a gap (0, 2) must still give a stub
-// mode whose mode channels sit at 0..n-1, matching its channel_count, so an
-// instance later created from that mode has a footprint equal to its count.
-func TestRepairOrphans_GappedInstanceOffsetsRenumberStubMode(t *testing.T) {
+// An instance whose channel offsets have a gap (0, 2) gives a stub mode whose
+// mode channels keep those offsets, so re-patching the fixture onto the mode
+// keeps its DMX addresses. channel_count is the footprint, highest offset + 1.
+func TestRepairOrphans_GappedInstanceOffsetsKeepStubModeOffsets(t *testing.T) {
 	db := openRepairTestDB(t)
 	seedProject(t, db, "p1")
 	seedInstance(t, db, "fi1", "p1", "gone", "Chauvet", "SlimPAR", "2ch")
@@ -753,8 +753,8 @@ func TestRepairOrphans_GappedInstanceOffsetsRenumberStubMode(t *testing.T) {
 		Where("definition_id = ?", "gone").Find(&modes).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(modes) != 1 || modes[0].ChannelCount != 2 || len(modes[0].ModeChannels) != 2 {
-		t.Fatalf("stub modes = %+v, want one mode with channel_count 2 and 2 mode channels", modes)
+	if len(modes) != 1 || modes[0].ChannelCount != 3 || len(modes[0].ModeChannels) != 2 {
+		t.Fatalf("stub modes = %+v, want one mode with channel_count 3 (highest offset + 1) and 2 mode channels", modes)
 	}
 	nameByID := map[string]string{}
 	var defs []models.ChannelDefinition
@@ -764,10 +764,13 @@ func TestRepairOrphans_GappedInstanceOffsetsRenumberStubMode(t *testing.T) {
 	for _, d := range defs {
 		nameByID[d.ID] = d.Name
 	}
-	want := []string{"Red", "Blue"}
+	want := []struct {
+		offset int
+		name   string
+	}{{0, "Red"}, {2, "Blue"}}
 	for i, mc := range modes[0].ModeChannels {
-		if mc.Offset != i || nameByID[mc.ChannelID] != want[i] {
-			t.Errorf("mode channel %d = offset %d / %q, want offset %d / %q", i, mc.Offset, nameByID[mc.ChannelID], i, want[i])
+		if mc.Offset != want[i].offset || nameByID[mc.ChannelID] != want[i].name {
+			t.Errorf("mode channel %d = offset %d / %q, want offset %d / %q", i, mc.Offset, nameByID[mc.ChannelID], want[i].offset, want[i].name)
 		}
 	}
 	// The instance's own channels are left as they were.

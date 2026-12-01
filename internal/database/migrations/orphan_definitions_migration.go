@@ -325,6 +325,17 @@ func rehydrateStub(tx *gorm.DB, orphanID string, r orphanRepresentative, rep *Or
 		seenOffset[ch.Offset] = true
 		modeChs = append(modeChs, ch)
 	}
+	// Mode channels keep the instance's own offsets, gaps included, so a
+	// fixture re-patched onto this mode later (its instance channels are
+	// rebuilt from the mode channel offsets) keeps the same DMX addresses.
+	// channel_count is the footprint, highest offset + 1, not the number of
+	// mode channels.
+	channelCount := 0
+	for _, ch := range modeChs {
+		if ch.Offset+1 > channelCount {
+			channelCount = ch.Offset + 1
+		}
+	}
 	// A mode of that name may survive with no surviving channels (the old
 	// DeleteFixtureDefinition left modes and mode_channels behind). Creating
 	// another would clash with the legacy UNIQUE (definition_id, name) index,
@@ -344,26 +355,23 @@ func rehydrateStub(tx *gorm.DB, orphanID string, r orphanRepresentative, rep *Or
 		}
 		rep.DeletedModeChannels += int(res.RowsAffected)
 		if err := tx.Model(&models.FixtureMode{}).Where("id = ?", mode.ID).
-			Update("channel_count", len(modeChs)).Error; err != nil {
+			Update("channel_count", channelCount).Error; err != nil {
 			return fmt.Errorf("update surviving mode channel_count: %w", err)
 		}
 	} else {
 		mode = models.FixtureMode{
 			ID:           cuid.New(),
 			Name:         modeName,
-			ChannelCount: len(modeChs),
+			ChannelCount: channelCount,
 			DefinitionID: orphanID,
 		}
 		if err := tx.Create(&mode).Error; err != nil {
 			return fmt.Errorf("create stub mode: %w", err)
 		}
 	}
-	// Mode channel offsets are 0..n-1 in instance offset order, so a gap in
-	// the instance's offsets does not leave the mode's footprint larger than
-	// its channel_count (the same rule as the step D renumber).
 	modeChannels := make([]models.ModeChannel, 0, len(modeChs))
-	for i, ch := range modeChs {
-		modeChannels = append(modeChannels, models.ModeChannel{ID: cuid.New(), ModeID: mode.ID, ChannelID: ch.ID, Offset: i})
+	for _, ch := range modeChs {
+		modeChannels = append(modeChannels, models.ModeChannel{ID: cuid.New(), ModeID: mode.ID, ChannelID: ch.ID, Offset: ch.Offset})
 	}
 	if len(modeChannels) > 0 {
 		if err := tx.CreateInBatches(&modeChannels, 100).Error; err != nil {
