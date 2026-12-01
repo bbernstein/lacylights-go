@@ -103,7 +103,7 @@ func calculateCrossfadeValuesAt(active *ActiveEffect, now time.Time) map[Channel
 	}
 
 	// Apply intensity scaling
-	intensity := active.GetCurrentIntensity() / 100.0
+	intensity := active.intensityAt(now) / 100.0
 	if intensity < 1.0 {
 		for key, value := range values {
 			values[key] = int(float64(value) * intensity)

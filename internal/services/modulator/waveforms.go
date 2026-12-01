@@ -122,6 +122,14 @@ func deterministicRandom(phase float64) float64 {
 
 // CalculateWaveformValues returns modulated channel values for a waveform effect.
 func CalculateWaveformValues(active *ActiveEffect, elapsed time.Duration) map[ChannelKey]int {
+	return calculateWaveformValuesAt(active, elapsed, time.Now())
+}
+
+// calculateWaveformValuesAt returns modulated channel values for a waveform
+// effect, evaluating its intensity and blend fades as of now (the update
+// tick's timestamp). Both are read once per tick, so every target channel uses
+// the same intensity and blend factor (go#99).
+func calculateWaveformValuesAt(active *ActiveEffect, elapsed time.Duration, now time.Time) map[ChannelKey]int {
 	if active.Effect.EffectType != EffectTypeWaveform {
 		return nil
 	}
@@ -135,6 +143,11 @@ func CalculateWaveformValues(active *ActiveEffect, elapsed time.Duration) map[Ch
 	if active.Phase < 0 {
 		active.Phase += 360
 	}
+
+	// Scale by intensity and blend factor, both evaluated once at the tick's
+	// timestamp (not per channel).
+	intensity := active.intensityAt(now) / 100.0
+	blendFactor := active.blendFactorAt(now)
 
 	values := make(map[ChannelKey]int)
 
@@ -185,9 +198,6 @@ func CalculateWaveformValues(active *ActiveEffect, elapsed time.Duration) map[Ch
 		amplitudeRange := amplitude / 100.0 * 255.0
 		offsetValue := offset / 100.0 * 255.0
 
-		// Scale by intensity
-		intensity := active.GetCurrentIntensity() / 100.0
-
 		// Calculate full effect value at current intensity
 		// waveValue is 0-1, convert to -1 to +1, then scale by amplitude
 		modulation := (waveValue - 0.5) * 2 * amplitudeRange * intensity
@@ -197,7 +207,6 @@ func CalculateWaveformValues(active *ActiveEffect, elapsed time.Duration) map[Ch
 		key := ChannelKey{Universe: target.Universe, Channel: target.Channel}
 
 		// Handle blend-in mode: blend between base value and effect output
-		blendFactor := active.GetBlendFactor()
 		if blendFactor < 1.0 {
 			// Get the base value to blend from
 			baseValue, hasBase := active.GetBlendFromValue(key)
@@ -215,19 +224,22 @@ func CalculateWaveformValues(active *ActiveEffect, elapsed time.Duration) map[Ch
 	return values
 }
 
-// MergeWaveformValues merges waveform values into an existing channel state map.
-func MergeWaveformValues(
+// mergeWaveformValuesAt merges waveform values into an existing channel state
+// map, evaluating every fade (intensity, blend, output) as of now (the update
+// tick's timestamp).
+func mergeWaveformValuesAt(
 	active *ActiveEffect,
 	elapsed time.Duration,
 	existing map[ChannelKey]ChannelState,
+	now time.Time,
 ) {
-	values := CalculateWaveformValues(active, elapsed)
+	values := calculateWaveformValuesAt(active, elapsed, now)
 	if values == nil {
 		return
 	}
 
 	// Get output contribution factor (1.0 = full effect, 0.0 = no effect)
-	outputContribution := active.GetOutputContribution()
+	outputContribution := active.outputContributionAt(now)
 
 	for key, value := range values {
 		existingState, hasExisting := existing[key]

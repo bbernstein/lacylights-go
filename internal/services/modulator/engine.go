@@ -170,7 +170,8 @@ func (e *Engine) processModulation() {
 	e.processModulationAt(time.Now())
 }
 
-// processModulationAt runs one update tick stamped with the given time.
+// processModulationAt runs one update tick stamped with the given time. Every
+// effect fade read in the tick (values and completion) uses now (go#99).
 func (e *Engine) processModulationAt(now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -234,9 +235,14 @@ func (e *Engine) processModulationAt(now time.Time) {
 }
 
 // processEffect calculates the effect's contribution to channel values.
+//
+// Every fade read here (intensity, blend factor, output contribution) is
+// evaluated at the tick's timestamp now, the same time processModulationAt
+// uses to decide completion, so an effect's last frame and its retirement
+// always agree (go#99). Do not read the wall clock on this path.
 func (e *Engine) processEffect(active *ActiveEffect, now time.Time, elapsed time.Duration, channels map[ChannelKey]ChannelState) {
 	// Update intensity if fading
-	active.UpdateIntensityFromFade()
+	active.updateIntensityFromFadeAt(now)
 
 	// Skip if intensity is zero
 	if active.Intensity == 0 {
@@ -249,20 +255,20 @@ func (e *Engine) processEffect(active *ActiveEffect, now time.Time, elapsed time
 		mergeCrossfadeValuesAt(active, channels, now)
 
 	case EffectTypeWaveform:
-		MergeWaveformValues(active, elapsed, channels)
+		mergeWaveformValuesAt(active, elapsed, channels, now)
 
 	case EffectTypeStatic:
-		e.processStaticEffect(active, channels)
+		e.processStaticEffect(active, channels, now)
 
 	case EffectTypeMaster:
-		e.processMasterEffect(active, channels)
+		e.processMasterEffect(active, channels, now)
 	}
 }
 
 // processStaticEffect processes a static value effect.
-func (e *Engine) processStaticEffect(active *ActiveEffect, channels map[ChannelKey]ChannelState) {
+func (e *Engine) processStaticEffect(active *ActiveEffect, channels map[ChannelKey]ChannelState, now time.Time) {
 	// Static effects set fixed values for their target channels
-	intensity := active.GetCurrentIntensity() / 100.0
+	intensity := active.intensityAt(now) / 100.0
 
 	for _, target := range active.Effect.TargetChannels {
 		key := ChannelKey{Universe: target.Universe, Channel: target.Channel}
@@ -298,10 +304,10 @@ func (e *Engine) processStaticEffect(active *ActiveEffect, channels map[ChannelK
 }
 
 // processMasterEffect processes a master fader effect (e.g., grand master).
-func (e *Engine) processMasterEffect(active *ActiveEffect, channels map[ChannelKey]ChannelState) {
+func (e *Engine) processMasterEffect(active *ActiveEffect, channels map[ChannelKey]ChannelState, now time.Time) {
 	// Master effects multiply existing values
 	masterValue := active.Effect.MasterValue
-	intensity := active.GetCurrentIntensity() / 100.0
+	intensity := active.intensityAt(now) / 100.0
 
 	// Effective multiplier is interpolated based on intensity
 	// At 0% intensity, multiplier is 1.0 (no effect)
