@@ -3,6 +3,8 @@ package resolvers
 import (
 	"context"
 	"fmt"
+	"log"
+	"slices"
 	"time"
 
 	"github.com/lucsky/cuid"
@@ -203,6 +205,9 @@ func (r *mutationResolver) updateFixtureDefinition(ctx context.Context, id strin
 			if err != nil {
 				return err
 			}
+			if err := warnRemovedInstanceModes(tx, id, modes); err != nil {
+				return err
+			}
 		} else {
 			var err error
 			modes, modeChannels, err = remapExistingModes(tx, id, channelIDByName)
@@ -255,6 +260,25 @@ func (r *mutationResolver) updateFixtureDefinition(ctx context.Context, id strin
 	definition.Type = string(input.Type)
 	definition.UpdatedAt = now
 	return definition, nil
+}
+
+// warnRemovedInstanceModes logs each mode name that fixture instances of
+// definition id still use but the replacement modes no longer contain, as
+// the OFL in-place update does. The instances are left unchanged. A query
+// error is returned, so the caller's transaction rolls back.
+func warnRemovedInstanceModes(tx *gorm.DB, id string, modes []models.FixtureMode) error {
+	var used []string
+	if err := tx.Model(&models.FixtureInstance{}).
+		Where("definition_id = ? AND mode_name IS NOT NULL AND mode_name <> ''", id).
+		Distinct("mode_name").Order("mode_name").Pluck("mode_name", &used).Error; err != nil {
+		return fmt.Errorf("failed to load instance mode names: %w", err)
+	}
+	for _, name := range used {
+		if !slices.ContainsFunc(modes, func(m models.FixtureMode) bool { return m.Name == name }) {
+			log.Printf("Warning: update of fixture definition %s removed mode %q, which patched fixtures still use; their channels were not changed", id, name)
+		}
+	}
+	return nil
 }
 
 // deleteFixtureDefinition deletes a definition with its channels, modes and
