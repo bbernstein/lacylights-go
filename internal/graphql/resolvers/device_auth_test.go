@@ -342,9 +342,10 @@ func TestRegisterDevice_ConcurrentSameFingerprint(t *testing.T) {
 }
 
 // TestRegisterDevice_ConcurrentSameFingerprint_ProductionConfig runs the
-// concurrent registration against the production DB configuration: a file
-// DB in WAL mode with 10 connections and SkipDefaultTransaction, where the
-// single-connection in-memory test DB cannot reproduce the race.
+// concurrent registration against the production DB configuration
+// (database.Connect): a file DB with 10 connections and
+// SkipDefaultTransaction, where the single-connection in-memory test DB
+// cannot reproduce the race.
 func TestRegisterDevice_ConcurrentSameFingerprint_ProductionConfig(t *testing.T) {
 	resolver, cleanup := setupDeviceAuthTestResolver(t, true, true)
 	defer cleanup()
