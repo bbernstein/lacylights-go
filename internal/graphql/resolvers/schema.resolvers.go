@@ -1220,17 +1220,16 @@ func (r *mutationResolver) CreateFixtureInstance(ctx context.Context, input gene
 		fixture.Description = input.Description.Value()
 	}
 
-	// Handle mode - store mode name if ModeID is provided
+	// Handle mode - store mode name if ModeID is provided. An unknown mode or a
+	// mode of another definition is rejected before any write.
 	var modeID *string
 	if input.ModeID.IsSet() && input.ModeID.Value() != nil {
 		modeID = input.ModeID.Value()
-		mode, err := r.FixtureRepo.FindModeByID(ctx, *modeID)
+		mode, err := r.findModeForDefinition(ctx, *modeID, input.DefinitionID)
 		if err != nil {
 			return nil, err
 		}
-		if mode != nil {
-			fixture.ModeName = &mode.Name
-		}
+		fixture.ModeName = &mode.Name
 	}
 
 	// Handle tags
@@ -1321,6 +1320,35 @@ func (r *mutationResolver) UpdateFixtureInstance(ctx context.Context, id string,
 		return nil, fmt.Errorf("fixture not found: %s", id)
 	}
 
+	// Validate the definition and mode references before any field of the
+	// fixture is assigned and before anything is written, so an unknown
+	// definitionId or modeId never leaves a dangling reference or an instance
+	// with no channels.
+	targetDefinitionID := fixture.DefinitionID
+	if input.DefinitionID.IsSet() && input.DefinitionID.Value() != nil {
+		targetDefinitionID = *input.DefinitionID.Value()
+	}
+	definitionChanged := targetDefinitionID != fixture.DefinitionID
+	var newDefinition *models.FixtureDefinition
+	if definitionChanged {
+		newDefinition, err = r.FixtureRepo.FindDefinitionByID(ctx, targetDefinitionID)
+		if err != nil {
+			return nil, err
+		}
+		if newDefinition == nil {
+			return nil, fmt.Errorf("fixture definition not found: %s", targetDefinitionID)
+		}
+	}
+	modeChanged := input.ModeID.IsSet()
+	newModeID := input.ModeID.Value()
+	var newMode *models.FixtureMode
+	if modeChanged && newModeID != nil {
+		newMode, err = r.findModeForDefinition(ctx, *newModeID, targetDefinitionID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// Capture previous state for undo (before any changes)
 	prevState, _ := r.UndoService.CaptureFixtureState(ctx, id)
 
@@ -1372,98 +1400,49 @@ func (r *mutationResolver) UpdateFixtureInstance(ctx context.Context, id string,
 	}
 
 	// Handle definition/mode change (requires rebuilding channels)
-	needsChannelRebuild := false
-	var newModeID *string
-
-	if input.DefinitionID.IsSet() && input.DefinitionID.Value() != nil {
-		newDefID := *input.DefinitionID.Value()
-		if fixture.DefinitionID != newDefID {
-			fixture.DefinitionID = newDefID
-			// Get the new definition for manufacturer/model
-			def, err := r.FixtureRepo.FindDefinitionByID(ctx, newDefID)
-			if err != nil {
-				return nil, err
-			}
-			if def != nil {
-				fixture.Manufacturer = &def.Manufacturer
-				fixture.Model = &def.Model
-				fixture.Type = &def.Type
-			}
-			needsChannelRebuild = true
-		}
+	if definitionChanged {
+		fixture.DefinitionID = targetDefinitionID
+		fixture.Manufacturer = &newDefinition.Manufacturer
+		fixture.Model = &newDefinition.Model
+		fixture.Type = &newDefinition.Type
 	}
-
-	if input.ModeID.IsSet() {
-		newModeID = input.ModeID.Value()
-		// Update mode name
-		if newModeID != nil {
-			mode, err := r.FixtureRepo.FindModeByID(ctx, *newModeID)
-			if err != nil {
-				return nil, err
-			}
-			if mode != nil {
-				fixture.ModeName = &mode.Name
-			}
+	if modeChanged {
+		if newMode != nil {
+			fixture.ModeName = &newMode.Name
 		} else {
 			fixture.ModeName = nil
 		}
-		needsChannelRebuild = true
 	}
+	needsChannelRebuild := definitionChanged || modeChanged
 
-	// If definition or mode changed, rebuild channels
+	// Read the new channel layout before the transaction opens; inside it
+	// there are only tx writes.
+	var instanceChannels []models.InstanceChannel
 	if needsChannelRebuild {
-		// Delete existing instance channels
-		if err := r.FixtureRepo.DeleteInstanceChannels(ctx, fixture.ID); err != nil {
+		// newModeID is nil when modeId was omitted or null: use the
+		// definition's channels.
+		var channelCount int
+		instanceChannels, channelCount, err = r.buildRebuiltInstanceChannels(ctx, fixture.ID, fixture.DefinitionID, newModeID)
+		if err != nil {
 			return nil, err
 		}
-
-		// Create new instance channels
-		var instanceChannels []models.InstanceChannel
-		if newModeID != nil {
-			modeChannels, err := r.FixtureRepo.GetModeChannels(ctx, *newModeID)
-			if err != nil {
-				return nil, err
-			}
-			fixture.ChannelCount = intPtr(len(modeChannels))
-
-			for _, mc := range modeChannels {
-				channelDef, err := r.FixtureRepo.GetChannelDefinitionByID(ctx, mc.ChannelID)
-				if err != nil {
-					return nil, err
-				}
-				if channelDef != nil {
-					instanceChannels = append(instanceChannels, models.InstanceChannel{
-						FixtureID: fixture.ID,
-						Offset:    mc.Offset,
-						Name:      channelDef.Name,
-						Type:      channelDef.Type,
-					})
-				}
-			}
-		} else {
-			defChannels, err := r.FixtureRepo.GetDefinitionChannels(ctx, fixture.DefinitionID)
-			if err != nil {
-				return nil, err
-			}
-			fixture.ChannelCount = intPtr(len(defChannels))
-
-			for _, dc := range defChannels {
-				instanceChannels = append(instanceChannels, models.InstanceChannel{
-					FixtureID: fixture.ID,
-					Offset:    dc.Offset,
-					Name:      dc.Name,
-					Type:      dc.Type,
-				})
-			}
-		}
-
-		if err := r.FixtureRepo.CreateInstanceChannels(ctx, instanceChannels); err != nil {
-			return nil, err
-		}
+		fixture.ChannelCount = intPtr(channelCount)
 	}
 
-	// Save the fixture
-	if err := r.FixtureRepo.Update(ctx, fixture); err != nil {
+	// Rebuild the channels (if needed) and save the fixture in one transaction
+	if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if needsChannelRebuild {
+			if err := tx.Delete(&models.InstanceChannel{}, "fixture_id = ?", fixture.ID).Error; err != nil {
+				return err
+			}
+			if len(instanceChannels) > 0 {
+				if err := tx.Create(&instanceChannels).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return tx.Save(fixture).Error
+	}); err != nil {
 		return nil, err
 	}
 

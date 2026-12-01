@@ -563,6 +563,27 @@ func (s *Service) applyFixtureSnapshot(ctx context.Context, snapshotJSON string,
 		return entityID, nil
 	}
 
+	// Never write a dangling definition reference. If the snapshot's
+	// definition was replaced since the snapshot was taken, follow its ref_id
+	// lineage to the current row; if it is gone entirely, refuse the restore.
+	if snapshot.Fixture.DefinitionID != "" {
+		def, err := s.fixtureRepo.FindDefinitionByID(ctx, snapshot.Fixture.DefinitionID)
+		if err != nil {
+			return "", fmt.Errorf("failed to check fixture definition: %w", err)
+		}
+		if def == nil {
+			byRef, err := s.fixtureRepo.FindDefinitionByRefID(ctx, snapshot.Fixture.DefinitionID)
+			if err != nil {
+				return "", fmt.Errorf("failed to check fixture definition: %w", err)
+			}
+			if byRef == nil {
+				return "", fmt.Errorf("cannot restore fixture %q: its fixture definition %s no longer exists",
+					snapshot.Fixture.Name, snapshot.Fixture.DefinitionID)
+			}
+			snapshot.Fixture.DefinitionID = byRef.ID
+		}
+	}
+
 	// Check if fixture exists
 	existingFixture, err := s.fixtureRepo.FindByID(ctx, snapshot.Fixture.ID)
 	if err != nil {
