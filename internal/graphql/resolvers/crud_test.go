@@ -4,9 +4,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/99designs/gqlgen/client"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/bbernstein/lacylights-go/internal/database/models"
 	"github.com/bbernstein/lacylights-go/internal/services/version"
 )
 
@@ -2980,4 +2984,143 @@ func TestCopyFixturesToLooks_FixturesNotInSourceLook(t *testing.T) {
 	if err == nil {
 		t.Error("Expected error for fixtures not in source look, got none")
 	}
+}
+
+// =============================================================================
+// Project.lookBoards Field Resolver Tests (go#98)
+// =============================================================================
+
+// lookBoardsTestCreateProject creates a project through the createProject mutation.
+func lookBoardsTestCreateProject(t *testing.T, c *client.Client, name string) string {
+	t.Helper()
+	var resp struct {
+		CreateProject struct {
+			ID string `json:"id"`
+		} `json:"createProject"`
+	}
+	err := c.Post(`mutation($name: String!) { createProject(input: { name: $name }) { id } }`,
+		&resp, client.Var("name", name))
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.CreateProject.ID)
+	return resp.CreateProject.ID
+}
+
+// lookBoardsTestCreateBoard creates a look board through the createLookBoard mutation.
+func lookBoardsTestCreateBoard(t *testing.T, c *client.Client, projectID, name string) string {
+	t.Helper()
+	var resp struct {
+		CreateLookBoard struct {
+			ID string `json:"id"`
+		} `json:"createLookBoard"`
+	}
+	err := c.Post(`mutation($projectId: ID!, $name: String!) {
+		createLookBoard(input: { name: $name, projectId: $projectId }) { id }
+	}`, &resp, client.Var("projectId", projectID), client.Var("name", name))
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.CreateLookBoard.ID)
+	return resp.CreateLookBoard.ID
+}
+
+// TestProject_LookBoards_ReturnsOnlyProjectBoards is the go#98 regression test:
+// Project.lookBoards used to always return [] because the field was bound to a
+// GORM relation that is never preloaded.
+func TestProject_LookBoards_ReturnsOnlyProjectBoards(t *testing.T) {
+	c, r, cleanup := testSetup(t)
+	defer cleanup()
+
+	p1 := lookBoardsTestCreateProject(t, c, "Project One")
+	p2 := lookBoardsTestCreateProject(t, c, "Project Two")
+
+	a := lookBoardsTestCreateBoard(t, c, p1, "Board A")
+	b := lookBoardsTestCreateBoard(t, c, p1, "Board B")
+	other := lookBoardsTestCreateBoard(t, c, p2, "Other")
+
+	// Set created_at explicitly so the ordering is deterministic without sleeping.
+	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Minute)
+	require.NoError(t, r.db.Model(&models.LookBoard{}).Where("id = ?", a).Update("created_at", t0).Error)
+	require.NoError(t, r.db.Model(&models.LookBoard{}).Where("id = ?", b).Update("created_at", t1).Error)
+
+	var resp struct {
+		Project struct {
+			ID         string `json:"id"`
+			LookBoards []struct {
+				ID      string `json:"id"`
+				Name    string `json:"name"`
+				Buttons []struct {
+					ID string `json:"id"`
+				} `json:"buttons"`
+			} `json:"lookBoards"`
+		} `json:"project"`
+	}
+	err := c.Post(`query($p1: ID!) {
+		project(id: $p1) { id lookBoards { id name buttons { id } } }
+	}`, &resp, client.Var("p1", p1))
+	require.NoError(t, err)
+
+	boards := resp.Project.LookBoards
+	require.Len(t, boards, 2)
+	assert.Equal(t, b, boards[0].ID, "newest board first (created_at DESC)")
+	assert.Equal(t, a, boards[1].ID)
+	for _, board := range boards {
+		assert.NotEqual(t, other, board.ID, "board of another project must not leak in")
+	}
+	assert.NotNil(t, boards[0].Buttons)
+}
+
+// TestProjects_LookBoards_Nested verifies lookBoards resolves per project in a list query.
+func TestProjects_LookBoards_Nested(t *testing.T) {
+	c, _, cleanup := testSetup(t)
+	defer cleanup()
+
+	p1 := lookBoardsTestCreateProject(t, c, "Project One")
+	p2 := lookBoardsTestCreateProject(t, c, "Project Two")
+	b1 := lookBoardsTestCreateBoard(t, c, p1, "Board One")
+	b2 := lookBoardsTestCreateBoard(t, c, p2, "Board Two")
+
+	var resp struct {
+		Projects []struct {
+			ID         string `json:"id"`
+			LookBoards []struct {
+				ID string `json:"id"`
+			} `json:"lookBoards"`
+		} `json:"projects"`
+	}
+	err := c.Post(`query { projects { id lookBoards { id } } }`, &resp)
+	require.NoError(t, err)
+
+	got := map[string][]string{}
+	for _, p := range resp.Projects {
+		ids := []string{}
+		for _, lb := range p.LookBoards {
+			ids = append(ids, lb.ID)
+		}
+		got[p.ID] = ids
+	}
+	assert.Equal(t, []string{b1}, got[p1])
+	assert.Equal(t, []string{b2}, got[p2])
+}
+
+// TestProject_LookBoards_EmptyProjectReturnsEmptyList checks a project with no
+// boards returns [] rather than null.
+// Guard: also passes on main (nil slice marshals to []); not a regression test.
+func TestProject_LookBoards_EmptyProjectReturnsEmptyList(t *testing.T) {
+	c, _, cleanup := testSetup(t)
+	defer cleanup()
+
+	p := lookBoardsTestCreateProject(t, c, "Empty Project")
+
+	var resp map[string]any
+	err := c.Post(`query($id: ID!) { project(id: $id) { lookBoards { id } } }`,
+		&resp, client.Var("id", p))
+	require.NoError(t, err)
+
+	project, ok := resp["project"].(map[string]any)
+	require.True(t, ok, "project must be an object")
+	lookBoards, present := project["lookBoards"]
+	require.True(t, present, "lookBoards must be present")
+	require.NotNil(t, lookBoards, "lookBoards must not be null")
+	list, ok := lookBoards.([]any)
+	require.True(t, ok, "lookBoards must be a list")
+	assert.Len(t, list, 0)
 }

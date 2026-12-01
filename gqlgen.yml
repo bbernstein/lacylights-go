@@ -35,6 +35,8 @@ models:
         resolver: true
       cueLists:
         resolver: true
+      lookBoards:
+        resolver: true
   UserGroup:
     fields:
       members:

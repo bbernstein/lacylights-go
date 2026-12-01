@@ -5475,6 +5475,19 @@ func (r *projectResolver) CueLists(ctx context.Context, obj *models.Project) ([]
 	return pointers, nil
 }
 
+// LookBoards is the resolver for the lookBoards field.
+func (r *projectResolver) LookBoards(ctx context.Context, obj *models.Project) ([]*models.LookBoard, error) {
+	boards, err := r.LookBoardRepo.FindByProjectID(ctx, obj.ID)
+	if err != nil {
+		return nil, err
+	}
+	pointers := make([]*models.LookBoard, len(boards))
+	for i := range boards {
+		pointers[i] = &boards[i]
+	}
+	return pointers, nil
+}
+
 // Users is the resolver for the users field.
 func (r *projectResolver) Users(ctx context.Context, obj *models.Project) ([]*models.ProjectUser, error) {
 	var users []models.ProjectUser
