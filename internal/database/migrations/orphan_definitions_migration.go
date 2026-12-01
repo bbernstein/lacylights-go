@@ -358,9 +358,12 @@ func rehydrateStub(tx *gorm.DB, orphanID string, r orphanRepresentative, rep *Or
 			return fmt.Errorf("create stub mode: %w", err)
 		}
 	}
+	// Mode channel offsets are 0..n-1 in instance offset order, so a gap in
+	// the instance's offsets does not leave the mode's footprint larger than
+	// its channel_count (the same rule as the step D renumber).
 	modeChannels := make([]models.ModeChannel, 0, len(modeChs))
-	for _, ch := range modeChs {
-		modeChannels = append(modeChannels, models.ModeChannel{ID: cuid.New(), ModeID: mode.ID, ChannelID: ch.ID, Offset: ch.Offset})
+	for i, ch := range modeChs {
+		modeChannels = append(modeChannels, models.ModeChannel{ID: cuid.New(), ModeID: mode.ID, ChannelID: ch.ID, Offset: i})
 	}
 	if len(modeChannels) > 0 {
 		if err := tx.CreateInBatches(&modeChannels, 100).Error; err != nil {

@@ -725,3 +725,53 @@ func TestRepairOrphans_DuplicateInstanceOffsetsDoNotBlockRepair(t *testing.T) {
 		t.Errorf("second orphan stub missing")
 	}
 }
+
+// An instance whose channel offsets have a gap (0, 2) must still give a stub
+// mode whose mode channels sit at 0..n-1, matching its channel_count, so an
+// instance later created from that mode has a footprint equal to its count.
+func TestRepairOrphans_GappedInstanceOffsetsRenumberStubMode(t *testing.T) {
+	db := openRepairTestDB(t)
+	seedProject(t, db, "p1")
+	seedInstance(t, db, "fi1", "p1", "gone", "Chauvet", "SlimPAR", "2ch")
+	chans := []models.InstanceChannel{
+		{ID: "ic2", FixtureID: "fi1", Offset: 2, Name: "Blue", Type: "BLUE", MaxValue: 255},
+		{ID: "ic1", FixtureID: "fi1", Offset: 0, Name: "Red", Type: "RED", MaxValue: 255},
+	}
+	for i := range chans {
+		mustCreate(t, db, &chans[i])
+	}
+
+	rep, err := RepairOrphanedFixtureDefinitions(db)
+	if err != nil {
+		t.Fatalf("repair: %v", err)
+	}
+	if rep.Rehydrated != 1 {
+		t.Fatalf("report = %+v, want Rehydrated=1", rep)
+	}
+	var modes []models.FixtureMode
+	if err := db.Preload("ModeChannels", func(db *gorm.DB) *gorm.DB { return db.Order("mode_channels.offset ASC") }).
+		Where("definition_id = ?", "gone").Find(&modes).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(modes) != 1 || modes[0].ChannelCount != 2 || len(modes[0].ModeChannels) != 2 {
+		t.Fatalf("stub modes = %+v, want one mode with channel_count 2 and 2 mode channels", modes)
+	}
+	nameByID := map[string]string{}
+	var defs []models.ChannelDefinition
+	if err := db.Where("definition_id = ?", "gone").Find(&defs).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range defs {
+		nameByID[d.ID] = d.Name
+	}
+	want := []string{"Red", "Blue"}
+	for i, mc := range modes[0].ModeChannels {
+		if mc.Offset != i || nameByID[mc.ChannelID] != want[i] {
+			t.Errorf("mode channel %d = offset %d / %q, want offset %d / %q", i, mc.Offset, nameByID[mc.ChannelID], i, want[i])
+		}
+	}
+	// The instance's own channels are left as they were.
+	if n := countRows(t, db, "instance_channels", "fixture_id = ? AND \"offset\" = ?", "fi1", 2); n != 1 {
+		t.Errorf("instance channel at offset 2 = %d rows, want 1 (instance channels unchanged)", n)
+	}
+}
