@@ -81,8 +81,11 @@ func (r *FixtureRepository) Update(ctx context.Context, fixture *models.FixtureI
 	return r.db.WithContext(ctx).Save(fixture).Error
 }
 
-// Delete deletes a fixture instance by ID and, in one transaction, its
-// InstanceChannel rows and the FixtureGroupMember rows that reference it.
+// Delete deletes a fixture instance by ID and, in one transaction, every row
+// that references it: its effect_channels and effect_fixtures (the fixture is
+// silently removed from effects), its fixture_values in every look, its
+// InstanceChannel rows and its FixtureGroupMember rows. Children are deleted
+// before parents, set-based, so a failure rolls the whole delete back.
 //
 // SQLite foreign keys are off and the FixtureInstance.Channels association
 // has no delete constraint (GORM does not delete has-many children on
@@ -91,13 +94,20 @@ func (r *FixtureRepository) Update(ctx context.Context, fixture *models.FixtureI
 // their IDs and collide with the snapshot IDs when undo/redo recreates the
 // fixture (go#119: UNIQUE constraint failed: instance_channels.id).
 //
-// Look fixture_values and effect_fixtures rows are not removed here
-// (tracked in #120 and the FK1 delete-path work).
-//
 // GORM's tag-based cascade on a composite-PK junction is unreliable, so
 // group memberships are also removed explicitly here.
 func (r *FixtureRepository) Delete(ctx context.Context, id string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&models.EffectChannel{},
+			"effect_fixture_id IN (SELECT id FROM effect_fixtures WHERE fixture_id = ?)", id).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&models.EffectFixture{}, "fixture_id = ?", id).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&models.FixtureValue{}, "fixture_id = ?", id).Error; err != nil {
+			return err
+		}
 		if err := tx.Delete(&models.InstanceChannel{}, "fixture_id = ?", id).Error; err != nil {
 			return err
 		}

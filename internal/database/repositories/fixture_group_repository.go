@@ -100,9 +100,16 @@ func (r *FixtureGroupRepository) Update(ctx context.Context, g *models.FixtureGr
 		}).Error
 }
 
-// Delete deletes a group; cascade FK on members removes their rows.
+// Delete deletes a group and its fixture_group_members rows in one
+// transaction. SQLite foreign keys are off, so the OnDelete:CASCADE tag on
+// FixtureGroup.Members never fires; members are removed explicitly first.
 func (r *FixtureGroupRepository) Delete(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Delete(&models.FixtureGroup{}, "id = ?", id).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&models.FixtureGroupMember{}, "group_id = ?", id).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&models.FixtureGroup{}, "id = ?", id).Error
+	})
 }
 
 // CreateWithMembers atomically creates a group and its members.

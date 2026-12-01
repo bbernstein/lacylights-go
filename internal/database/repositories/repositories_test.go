@@ -45,6 +45,10 @@ func setupTestDB(t *testing.T) (*testDB, func()) {
 		&models.UserGroupMember{},
 		&models.FixtureGroup{},
 		&models.FixtureGroupMember{},
+		&models.Effect{},
+		&models.EffectFixture{},
+		&models.EffectChannel{},
+		&models.CueEffect{},
 	)
 	if err != nil {
 		t.Fatalf("Failed to migrate database: %v", err)

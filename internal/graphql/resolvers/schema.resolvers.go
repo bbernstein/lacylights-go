@@ -1801,17 +1801,9 @@ func (r *mutationResolver) DeleteFixtureInstance(ctx context.Context, id string)
 	projectID := fixture.ProjectID
 	fixtureName := fixture.Name
 
-	// Delete fixture values from all looks that reference this fixture
-	if err := r.LookRepo.DeleteFixtureValuesByFixtureID(ctx, id); err != nil {
-		return false, fmt.Errorf("failed to delete fixture values: %w", err)
-	}
-
-	// Delete instance channels
-	if err := r.FixtureRepo.DeleteInstanceChannels(ctx, id); err != nil {
-		return false, err
-	}
-
-	// Delete the fixture
+	// Delete the fixture. The repository removes, in the same transaction,
+	// its effect memberships, look fixture values, instance channels and
+	// group memberships.
 	if err := r.FixtureRepo.Delete(ctx, id); err != nil {
 		return false, err
 	}
@@ -3705,12 +3697,8 @@ func (r *mutationResolver) DeleteCueList(ctx context.Context, id string) (bool, 
 	projectID := cueList.ProjectID
 	cueListName := cueList.Name
 
-	// Delete all cues first
-	if err := r.CueRepo.DeleteByCueListID(ctx, id); err != nil {
-		return false, err
-	}
-
-	// Delete the cue list
+	// Delete the cue list. The repository removes its cues and their
+	// cue_effects rows in the same transaction.
 	if err := r.CueListRepo.Delete(ctx, id); err != nil {
 		return false, err
 	}

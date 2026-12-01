@@ -27,6 +27,10 @@ func newFixtureGroupRepoForTest(t *testing.T) (*FixtureGroupRepository, *Fixture
 		&models.LookBoard{},
 		&models.FixtureGroup{},
 		&models.FixtureGroupMember{},
+		&models.FixtureValue{},
+		&models.Effect{},
+		&models.EffectFixture{},
+		&models.EffectChannel{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
