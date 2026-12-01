@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/bbernstein/lacylights-go/internal/database/models"
+	"github.com/bbernstein/lacylights-go/internal/database/repositories"
 )
 
 // ExistingPolicy says what to do when a file's FixtureTypeID was already
@@ -237,20 +238,8 @@ func createDefinition(tx *gorm.DB, plan *importPlan, hash string, payload []byte
 // instances keep their own copied channels, as with OFL updates. Warnings
 // report the patched fixtures affected.
 func updateDefinition(tx *gorm.DB, def *models.FixtureDefinition, plan *importPlan, hash string, payload []byte) ([]string, error) {
-	var modeIDs []string
-	if err := tx.Model(&models.FixtureMode{}).Where("definition_id = ?", def.ID).Pluck("id", &modeIDs).Error; err != nil {
-		return nil, fmt.Errorf("load existing modes: %w", err)
-	}
-	if len(modeIDs) > 0 {
-		if err := tx.Where("mode_id IN ?", modeIDs).Delete(&models.ModeChannel{}).Error; err != nil {
-			return nil, fmt.Errorf("delete existing mode channels: %w", err)
-		}
-	}
-	if err := tx.Where("definition_id = ?", def.ID).Delete(&models.FixtureMode{}).Error; err != nil {
-		return nil, fmt.Errorf("delete existing modes: %w", err)
-	}
-	if err := tx.Where("definition_id = ?", def.ID).Delete(&models.ChannelDefinition{}).Error; err != nil {
-		return nil, fmt.Errorf("delete existing channels: %w", err)
+	if err := repositories.DeleteDefinitionChildren(tx, def.ID); err != nil {
+		return nil, fmt.Errorf("delete existing children: %w", err)
 	}
 
 	def.Manufacturer = plan.Manufacturer

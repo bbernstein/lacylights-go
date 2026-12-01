@@ -66,8 +66,10 @@ func TestImportFixture_ReplacePreservesRefID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replace import failed: %v", err)
 	}
-	if def.ID == first.ID {
-		t.Fatalf("replace should create a new definition ID")
+	// Replace updates the definition in place: fixture instances reference
+	// it by ID, so a new ID would orphan them.
+	if def.ID != first.ID {
+		t.Fatalf("replace must keep the definition ID: got %q, want %q", def.ID, first.ID)
 	}
 	// RefID is preserved across replace so round-trip references stay stable.
 	if def.RefID != first.RefID {

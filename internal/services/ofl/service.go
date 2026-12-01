@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/bbernstein/lacylights-go/internal/database/models"
 	"github.com/bbernstein/lacylights-go/internal/database/repositories"
@@ -53,45 +54,46 @@ func (s *Service) ImportFixture(ctx context.Context, manufacturer, oflFixtureJSO
 		return nil, fmt.Errorf("FIXTURE_EXISTS:%s %s:%d", manufacturer, model, instanceCount)
 	}
 
+	// Map fixture type from categories
+	fixtureType := mapFixtureType(oflFixture.Categories)
+
 	// Process in transaction
 	var result *models.FixtureDefinition
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Delete existing fixture if replacing
-		if existing != nil && replace {
-			if err := tx.Delete(existing).Error; err != nil {
-				return fmt.Errorf("failed to delete existing fixture: %w", err)
+		var fixtureID string
+		if existing != nil {
+			// Replace in place: keep the ID (instances reference it), RefID
+			// and CreatedAt. A pasted-JSON replace carries no library hash.
+			fixtureID = existing.ID
+			if err := updateDefinitionInPlace(tx, fixtureID, fixtureType, nil, nil, plan); err != nil {
+				return err
+			}
+		} else {
+			fixtureID = cuid.New()
+			definition := &models.FixtureDefinition{
+				ID:           fixtureID,
+				RefID:        refIDForImport(nil, fixtureID),
+				Manufacturer: manufacturer,
+				Model:        model,
+				Type:         fixtureType,
+				IsBuiltIn:    false,
+				Source:       models.FixtureSourceOFL,
+			}
+			if err := tx.Create(definition).Error; err != nil {
+				return fmt.Errorf("failed to create fixture definition: %w", err)
+			}
+			if err := writeImportPlan(tx, fixtureID, plan, nil); err != nil {
+				return err
 			}
 		}
 
-		// Map fixture type from categories
-		fixtureType := mapFixtureType(oflFixture.Categories)
-
-		// Create fixture definition
-		fixtureID := cuid.New()
-		definition := &models.FixtureDefinition{
-			ID:           fixtureID,
-			RefID:        refIDForImport(existing, fixtureID),
-			Manufacturer: manufacturer,
-			Model:        model,
-			Type:         fixtureType,
-			IsBuiltIn:    false,
-			Source:       models.FixtureSourceOFL,
-		}
-
-		if err := tx.Create(definition).Error; err != nil {
-			return fmt.Errorf("failed to create fixture definition: %w", err)
-		}
-
-		if err := writeImportPlan(tx, fixtureID, plan); err != nil {
-			return err
-		}
-
 		// Load the complete result with relations
-		if err := tx.Preload("Channels").Preload("Modes").First(definition, "id = ?", fixtureID).Error; err != nil {
-			return fmt.Errorf("failed to load created fixture: %w", err)
+		var def models.FixtureDefinition
+		if err := tx.Preload("Channels").Preload("Modes").First(&def, "id = ?", fixtureID).Error; err != nil {
+			return fmt.Errorf("failed to load imported fixture: %w", err)
 		}
 
-		result = definition
+		result = &def
 		return nil
 	})
 
@@ -263,9 +265,10 @@ func getDefaultValue(capability *OFLCapability) int {
 
 // refIDForImport returns the RefID for a newly created OFL definition.
 // fixture_definitions.ref_id is globally unique, so it must never be empty.
-// When replacing an existing definition (deleted earlier in the same
-// transaction) its RefID is preserved so round-trip references stay stable;
-// otherwise it defaults to the new ID, matching the repository convention.
+// It is only reached on the create path: a replace/update keeps the existing
+// row (see updateDefinitionInPlace), so its RefID never changes. It defaults
+// to the new ID, matching the repository convention; an existing RefID is
+// returned when one is passed.
 func refIDForImport(existing *models.FixtureDefinition, newID string) string {
 	if existing != nil && existing.RefID != "" {
 		return existing.RefID
@@ -307,68 +310,51 @@ func (s *Service) ImportFixtureWithHash(ctx context.Context, manufacturer, oflFi
 		return nil, fmt.Errorf("FIXTURE_EXISTS:%s %s:0", manufacturer, model)
 	}
 
+	// Map fixture type from categories
+	fixtureType := mapFixtureType(oflFixture.Categories)
+
 	// Process in transaction
 	var result *models.FixtureDefinition
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Delete existing fixture if updating
-		if existing != nil && update {
-			// First delete related mode channels
-			var modeIDs []string
-			if err := tx.Table("fixture_modes").Where("definition_id = ?", existing.ID).Pluck("id", &modeIDs).Error; err != nil {
-				return fmt.Errorf("failed to load existing modes: %w", err)
+		var fixtureID string
+		if existing != nil {
+			// Update in place: keep the ID (instances reference it), RefID
+			// and CreatedAt; record the new library hash and version.
+			fixtureID = existing.ID
+			if err := updateDefinitionInPlace(tx, fixtureID, fixtureType, &hash, &version, plan); err != nil {
+				return err
 			}
-			if len(modeIDs) > 0 {
-				if err := tx.Where("mode_id IN ?", modeIDs).Delete(&models.ModeChannel{}).Error; err != nil {
-					return fmt.Errorf("failed to delete existing mode channels: %w", err)
-				}
+		} else {
+			// Create fixture definition with hash and version
+			fixtureID = cuid.New()
+			definition := &models.FixtureDefinition{
+				ID:            fixtureID,
+				RefID:         refIDForImport(nil, fixtureID),
+				Manufacturer:  manufacturer,
+				Model:         model,
+				Type:          fixtureType,
+				IsBuiltIn:     false,
+				OFLSourceHash: &hash,
+				OFLVersion:    &version,
+				Source:        models.FixtureSourceOFL,
+				SourceHash:    &hash,
+				SourceVersion: &version,
 			}
-			// Delete modes
-			if err := tx.Where("definition_id = ?", existing.ID).Delete(&models.FixtureMode{}).Error; err != nil {
-				return fmt.Errorf("failed to delete existing modes: %w", err)
+			if err := tx.Create(definition).Error; err != nil {
+				return fmt.Errorf("failed to create fixture definition: %w", err)
 			}
-			// Delete channels
-			if err := tx.Where("definition_id = ?", existing.ID).Delete(&models.ChannelDefinition{}).Error; err != nil {
-				return fmt.Errorf("failed to delete existing channels: %w", err)
+			if err := writeImportPlan(tx, fixtureID, plan, nil); err != nil {
+				return err
 			}
-			// Delete definition
-			if err := tx.Delete(existing).Error; err != nil {
-				return fmt.Errorf("failed to delete existing fixture: %w", err)
-			}
-		}
-
-		// Map fixture type from categories
-		fixtureType := mapFixtureType(oflFixture.Categories)
-
-		// Create fixture definition with hash and version
-		fixtureID := cuid.New()
-		definition := &models.FixtureDefinition{
-			ID:            fixtureID,
-			RefID:         refIDForImport(existing, fixtureID),
-			Manufacturer:  manufacturer,
-			Model:         model,
-			Type:          fixtureType,
-			IsBuiltIn:     false,
-			OFLSourceHash: &hash,
-			OFLVersion:    &version,
-			Source:        models.FixtureSourceOFL,
-			SourceHash:    &hash,
-			SourceVersion: &version,
-		}
-
-		if err := tx.Create(definition).Error; err != nil {
-			return fmt.Errorf("failed to create fixture definition: %w", err)
-		}
-
-		if err := writeImportPlan(tx, fixtureID, plan); err != nil {
-			return err
 		}
 
 		// Load the complete result with relations
-		if err := tx.Preload("Channels").Preload("Modes").First(definition, "id = ?", fixtureID).Error; err != nil {
-			return fmt.Errorf("failed to load created fixture: %w", err)
+		var def models.FixtureDefinition
+		if err := tx.Preload("Channels").Preload("Modes").First(&def, "id = ?", fixtureID).Error; err != nil {
+			return fmt.Errorf("failed to load imported fixture: %w", err)
 		}
 
-		result = definition
+		result = &def
 		return nil
 	})
 
@@ -379,10 +365,49 @@ func (s *Service) ImportFixtureWithHash(ctx context.Context, manufacturer, oflFi
 	return result, nil
 }
 
+// updateDefinitionInPlace rewrites the OFL definition id from plan inside
+// tx. The definition row, its ID, RefID and CreatedAt are kept, so fixture
+// instances stay linked; its channels, modes and mode channels are replaced.
+// A mode whose name survives keeps its old mode ID, so clients holding a
+// mode ID from before the update still resolve it. hash and version are
+// written to both the OFL and the generic source columns; nil writes NULL.
+// Instance-level data (fixture_instances, instance_channels) is untouched.
+func updateDefinitionInPlace(tx *gorm.DB, id, fixtureType string, hash, version *string, plan *importPlan) error {
+	reuse, err := repositories.ModeIDsByName(tx, id)
+	if err != nil {
+		return fmt.Errorf("failed to load existing modes: %w", err)
+	}
+	if err := repositories.DeleteDefinitionChildren(tx, id); err != nil {
+		return fmt.Errorf("failed to delete existing children: %w", err)
+	}
+	// A map so NULL hash/version values are written too.
+	res := tx.Model(&models.FixtureDefinition{}).Where("id = ?", id).Updates(map[string]any{
+		"type":            fixtureType,
+		"is_built_in":     false,
+		"source":          models.FixtureSourceOFL,
+		"ofl_source_hash": hash,
+		"ofl_version":     version,
+		"source_hash":     hash,
+		"source_version":  version,
+		"updated_at":      time.Now(),
+	})
+	if res.Error != nil {
+		return fmt.Errorf("failed to update fixture definition: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("fixture definition %s no longer exists", id)
+	}
+	return writeImportPlan(tx, id, plan, reuse)
+}
+
 // writeImportPlan creates the channel definitions, modes and mode channels
 // of a resolved plan for the definition fixtureID. Each mode gets one mode
 // channel per DMX offset, in the order the OFL mode lists them.
-func writeImportPlan(tx *gorm.DB, fixtureID string, plan *importPlan) error {
+//
+// reuseModeIDs (nil on create) maps mode name to an ID to reuse. Each entry
+// is consumed on first use, so a second mode with the same name gets a fresh
+// ID instead of colliding on the fixture_modes primary key.
+func writeImportPlan(tx *gorm.DB, fixtureID string, plan *importPlan, reuseModeIDs map[string]string) error {
 	channelIDs := make([]string, len(plan.Channels))
 	channels := make([]models.ChannelDefinition, 0, len(plan.Channels))
 	for i, ch := range plan.Channels {
@@ -407,7 +432,12 @@ func writeImportPlan(tx *gorm.DB, fixtureID string, plan *importPlan) error {
 	}
 
 	for _, pm := range plan.Modes {
-		modeID := cuid.New()
+		modeID, ok := reuseModeIDs[pm.Name]
+		if ok {
+			delete(reuseModeIDs, pm.Name)
+		} else {
+			modeID = cuid.New()
+		}
 		mode := &models.FixtureMode{
 			ID:           modeID,
 			Name:         pm.Name,
