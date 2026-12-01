@@ -212,6 +212,37 @@ func TestEffectRepository_RestoreCueEffects_PreservesZeroIntensity(t *testing.T)
 	}
 }
 
+// GORM's autoCreateTime does not run for a map Create, so a captured cue
+// effect with no CreatedAt must get the restore time explicitly, not NULL.
+func TestEffectRepository_RestoreCueEffects_ZeroCreatedAtGetsRestoreTime(t *testing.T) {
+	db := newCascadeTestDB(t)
+	ctx := context.Background()
+	seedRestoreGraph(t, db)
+
+	before := time.Now().Add(-time.Second)
+	if err := NewEffectRepository(db).RestoreCueEffects(ctx, []models.CueEffect{
+		{ID: "ce0", CueID: "c1", EffectID: "e", Intensity: 50, Speed: 1},
+	}); err != nil {
+		t.Fatalf("RestoreCueEffects: %v", err)
+	}
+
+	var nullCount int64
+	if err := db.Model(&models.CueEffect{}).Where("id = ? AND created_at IS NULL", "ce0").
+		Count(&nullCount).Error; err != nil {
+		t.Fatalf("count NULL created_at: %v", err)
+	}
+	if nullCount != 0 {
+		t.Fatalf("ce0 created_at is NULL; want the restore time")
+	}
+	var got models.CueEffect
+	if err := db.First(&got, "id = ?", "ce0").Error; err != nil {
+		t.Fatalf("ce0 not restored: %v", err)
+	}
+	if got.CreatedAt.Before(before) {
+		t.Errorf("CreatedAt = %v, want the restore time (after %v)", got.CreatedAt, before)
+	}
+}
+
 func TestEffectRepository_Restore_SkipsExistingParentPair(t *testing.T) {
 	db := newCascadeTestDB(t)
 	ctx := context.Background()

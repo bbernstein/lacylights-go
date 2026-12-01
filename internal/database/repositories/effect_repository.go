@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"time"
 
 	"github.com/bbernstein/lacylights-go/internal/database/models"
 	"github.com/lucsky/cuid"
@@ -624,10 +625,13 @@ func (r *EffectRepository) RestoreCueEffects(ctx context.Context, cueEffects []m
 				"speed":         ce.Speed,
 				"on_cue_change": ce.OnCueChange,
 			}
-			// A zero CreatedAt is left out so autoCreateTime fills it.
-			if !ce.CreatedAt.IsZero() {
-				row["created_at"] = ce.CreatedAt
+			// GORM skips autoCreateTime for a map Create, so a zero
+			// CreatedAt gets the restore time here instead of NULL.
+			createdAt := ce.CreatedAt
+			if createdAt.IsZero() {
+				createdAt = time.Now()
 			}
+			row["created_at"] = createdAt
 			if err := tx.Model(&models.CueEffect{}).Create(row).Error; err != nil {
 				return err
 			}
