@@ -113,6 +113,7 @@ The fade engine (`internal/services/fade/`) handles smooth DMX transitions:
 - Startup: `migrations.BackfillFixtureSources` classifies pre-source rows once (settings flag
   `fixture_source_backfill`), then `ofl.ReclassifyLegacyImportsFromBundle` moves hashless legacy
   OFL rows to OFL when their channels match the embedded bundle (flag `ofl_legacy_source_backfill`).
+  `migrations.RepairOrphanedFixtureDefinitions` runs on every start and relinks or rehydrates instances whose definition is missing.
 - Definition mutation auth (auth enabled only): create/bulkCreate/importOFLFixture (incl. replace)/importGdtfFixtures
   require authentication (user or approved device); update/bulkUpdate/delete/bulkDelete/triggerOFLImport/cancelOFLImport
   and setFixtureSourcePrecedence require admin. updateSetting/updateRepository/updateAllRepositories are admin-only;

@@ -202,6 +202,14 @@ func main() {
 	if _, err := ofl.ReclassifyLegacyImportsFromBundle(context.Background(), db); err != nil {
 		log.Printf("Warning: legacy OFL source backfill failed: %v", err)
 	}
+	// Relink or rehydrate fixture instances whose definition row is missing
+	// (older OFL replace/update deleted and re-created definitions under a
+	// new ID). Runs every start; idempotent; never blocks startup.
+	if rep, err := migrations.RepairOrphanedFixtureDefinitions(db); err != nil {
+		log.Printf("Warning: orphan fixture definition repair failed: %v", err)
+	} else if !rep.IsZero() {
+		log.Printf("Orphan fixture definition repair: %+v", rep)
+	}
 
 	// Backfill default layout canvas dimensions for existing projects
 	if err := backfillLayoutCanvasDimensions(db); err != nil {
