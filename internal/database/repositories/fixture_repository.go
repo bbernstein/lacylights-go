@@ -84,8 +84,9 @@ func (r *FixtureRepository) Update(ctx context.Context, fixture *models.FixtureI
 // Delete deletes a fixture instance by ID and, in one transaction, its
 // InstanceChannel rows and the FixtureGroupMember rows that reference it.
 //
-// SQLite foreign keys are off and InstanceChannel has no GORM association,
-// so nothing cascades on its own. The undo service calls Delete directly;
+// SQLite foreign keys are off and the FixtureInstance.Channels association
+// has no delete constraint (GORM does not delete has-many children on
+// Delete unless they are Select-ed), so nothing cascades on its own. The undo service calls Delete directly;
 // leftover channel rows would keep their IDs and collide with the snapshot
 // IDs when undo/redo recreates the fixture (go#119: UNIQUE constraint
 // failed: instance_channels.id).
