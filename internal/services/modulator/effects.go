@@ -216,15 +216,17 @@ func (a *ActiveEffect) IsComplete() bool {
 // isCompleteAt reports whether the effect has finished as of the given time.
 // The update loop evaluates completion against the same tick timestamp used to
 // compute the tick's channel values, so a crossfade is only retired after a
-// frame computed at progress == 1 has been written.
+// frame computed at progress == 1 has been written. OutputFade and
+// IntensityFade are judged at that same timestamp rather than the wall clock
+// (go#99), so completion agrees with the values written for the tick.
 func (a *ActiveEffect) isCompleteAt(now time.Time) bool {
 	// If output is fading to 0 and complete, effect is done
-	if a.OutputFade != nil && a.OutputFade.IsComplete() && a.OutputFade.EndValue == 0 {
+	if a.OutputFade != nil && a.OutputFade.isCompleteAt(now) && a.OutputFade.EndValue == 0 {
 		return true
 	}
 
 	// If intensity is fading to 0 and complete, effect is done
-	if a.IntensityFade != nil && a.IntensityFade.IsComplete() && a.IntensityFade.EndValue == 0 {
+	if a.IntensityFade != nil && a.IntensityFade.isCompleteAt(now) && a.IntensityFade.EndValue == 0 {
 		return true
 	}
 
@@ -266,12 +268,27 @@ func (a *ActiveEffect) GetCurrentIntensity() float64 {
 
 // UpdateIntensityFromFade updates the intensity if there's an active fade.
 func (a *ActiveEffect) UpdateIntensityFromFade() {
-	if a.IntensityFade != nil {
-		a.Intensity = a.IntensityFade.CurrentValue()
-		if a.IntensityFade.IsComplete() {
-			a.IntensityFade = nil
-		}
+	a.updateIntensityFromFadeAt(time.Now())
+}
+
+// updateIntensityFromFadeAt updates the intensity from any active fade as of
+// now. It makes exactly one completion decision: when the fade is complete it
+// sets Intensity to exactly EndValue and clears IntensityFade. Previously the
+// value and the completion were read from two separate wall-clock samples, and
+// S_CURVE's eased endpoint is not exactly 1, so a finished fade to 0 could leave
+// Intensity a hair (or 0.669) above 0 with IntensityFade == nil. isCompleteAt's
+// "IntensityFade == nil && Intensity == 0" check could then never be satisfied
+// and the effect never retired (go#99).
+func (a *ActiveEffect) updateIntensityFromFadeAt(now time.Time) {
+	if a.IntensityFade == nil {
+		return
 	}
+	if a.IntensityFade.isCompleteAt(now) {
+		a.Intensity = a.IntensityFade.EndValue
+		a.IntensityFade = nil
+		return
+	}
+	a.Intensity = a.IntensityFade.valueAt(now)
 }
 
 // FadeIntensityTo starts a fade of the effect's intensity.

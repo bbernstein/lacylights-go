@@ -31,46 +31,45 @@ type FadeTransition struct {
 
 // CurrentValue calculates the current interpolated value of the fade.
 func (f *FadeTransition) CurrentValue() float64 {
-	if f.Duration <= 0 {
-		return f.EndValue
-	}
-
-	elapsed := time.Since(f.StartTime)
-	progress := elapsed.Seconds() / f.Duration.Seconds()
-
-	// Clamp progress to 0-1
-	if progress < 0 {
-		progress = 0
-	}
-	if progress > 1 {
-		progress = 1
-	}
-
-	easedProgress := ApplyEasing(progress, f.EasingType)
-	return f.StartValue + (f.EndValue-f.StartValue)*easedProgress
+	return f.valueAt(time.Now())
 }
 
 // IsComplete returns true if the fade has finished.
 func (f *FadeTransition) IsComplete() bool {
-	if f.Duration <= 0 {
-		return true
-	}
-	return time.Since(f.StartTime) >= f.Duration
+	return f.isCompleteAt(time.Now())
 }
 
 // Progress returns the current progress of the fade (0-1).
 func (f *FadeTransition) Progress() float64 {
+	return f.progressAt(time.Now())
+}
+
+// isCompleteAt reports whether the fade has finished as of now. A fade with no
+// duration is complete immediately.
+func (f *FadeTransition) isCompleteAt(now time.Time) bool {
+	return f.Duration <= 0 || now.Sub(f.StartTime) >= f.Duration
+}
+
+// progressAt returns the fade's linear progress (0-1) as of now. A StartTime
+// after now gives 0; a fade with no duration is at 1.
+func (f *FadeTransition) progressAt(now time.Time) float64 {
 	if f.Duration <= 0 {
 		return 1
 	}
-	progress := time.Since(f.StartTime).Seconds() / f.Duration.Seconds()
-	if progress < 0 {
-		return 0
+	return clampFloat(now.Sub(f.StartTime).Seconds()/f.Duration.Seconds(), 0, 1)
+}
+
+// valueAt returns the fade's eased value as of now. Whenever the fade is
+// complete it returns exactly EndValue (go#99): some easings do not end at
+// exactly 1 (S_CURVE's ApplyEasing(1) leaves 0.669 of a 100→0 fade), and a
+// completed fade must land on its target so a fade to 0 can retire its effect.
+// Callers pass one tick timestamp so the value and completion agree.
+func (f *FadeTransition) valueAt(now time.Time) float64 {
+	if f.isCompleteAt(now) {
+		return f.EndValue
 	}
-	if progress > 1 {
-		return 1
-	}
-	return progress
+	easedProgress := ApplyEasing(f.progressAt(now), f.EasingType)
+	return f.StartValue + (f.EndValue-f.StartValue)*easedProgress
 }
 
 // clamp restricts a value to the range [min, max].
