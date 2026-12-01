@@ -734,3 +734,92 @@ func TestWriteBackup_CreateFailure(t *testing.T) {
 	assert.Contains(t, err.Error(), "create backup:")
 	assert.False(t, called, "the backup must not run when its file cannot be created")
 }
+
+// seedCrossProjectCue writes a look of a purged project that a cue, a look
+// board button and a fixture value of the live project p1 still use.
+func seedCrossProjectCue(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	execAll(t, db,
+		"INSERT INTO projects (id, name) VALUES ('p1', 'Live')",
+		"INSERT INTO fixture_definitions (id, manufacturer, model, ref_id) VALUES ('d1', 'M', 'X', 'd1')",
+		"INSERT INTO fixture_instances (id, name, definition_id, project_id, ref_id) VALUES ('f1', 'F', 'd1', 'p1', 'f1')",
+		"INSERT INTO looks (id, name, project_id, ref_id) VALUES ('l-gone', 'Shared', 'gone', 'l-gone')",
+		"INSERT INTO fixture_values (id, look_id, fixture_id) VALUES ('fv1', 'l-gone', 'f1')",
+		"INSERT INTO cue_lists (id, name, project_id) VALUES ('cl1', 'CL', 'p1')",
+		"INSERT INTO cues (id, name, cue_number, cue_list_id, look_id) VALUES ('c1', 'Cue', 1, 'cl1', 'l-gone')",
+		"INSERT INTO look_boards (id, name, project_id, ref_id) VALUES ('b1', 'B', 'p1', 'b1')",
+		"INSERT INTO look_board_buttons (id, look_board_id, look_id, layout_x, layout_y) VALUES ('bb1', 'b1', 'l-gone', 0, 0)",
+	)
+}
+
+// A look of a purged project that a live cue still uses is kept, with its
+// values and buttons: deleting it would leave the cue dangling (a Report
+// relation cleanup cannot fix). The look is reported and FKs stay off.
+func TestEnforceForeignKeys_LookUsedByLiveCue_KeptAndReported(t *testing.T) {
+	db, path := openEnforceFileDB(t)
+	seedCrossProjectCue(t, db)
+	// An unrelated orphan look is still deleted.
+	execAll(t, db, "INSERT INTO looks (id, name, project_id, ref_id) VALUES ('l-unused', 'Unused', 'gone', 'l-unused')")
+	captureLog(t)
+
+	report, err := EnforceForeignKeys(db, path, enforceOpts())
+	require.NoError(t, err)
+	assert.False(t, report.Enforce)
+	assert.Equal(t, map[string]int64{"looks.project_id": 1}, report.Unresolved)
+	assert.Equal(t, map[string]int64{"looks.project_id": 1}, report.Deleted)
+	assert.Zero(t, flagRows(t, db))
+
+	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM looks WHERE id = 'l-gone'"))
+	assert.Zero(t, queryCount(t, db, "SELECT count(*) FROM looks WHERE id = 'l-unused'"))
+	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM fixture_values WHERE id = 'fv1'"))
+	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM cues WHERE id = 'c1'"))
+	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM look_board_buttons WHERE id = 'bb1'"))
+}
+
+// A boot whose only fixable-looking rows are kept by that guard changes
+// nothing, so it takes no backup.
+func TestEnforceForeignKeys_OnlyGuardedRows_TakesNoBackup(t *testing.T) {
+	db, path := openEnforceFileDB(t)
+	captureLog(t)
+	first, err := EnforceForeignKeys(db, path, enforceOpts())
+	require.NoError(t, err)
+	require.True(t, first.Enforce)
+	require.Len(t, preFKFiles(t, path), 1)
+
+	seedCrossProjectCue(t, db)
+	logs := captureLog(t)
+	opts := enforceOpts()
+	opts.Now = func() time.Time { return enforceNow.Add(time.Hour) }
+	opts.Backup = func(*gorm.DB, string) error {
+		t.Fatal("backup must not run when cleanup keeps every violating row")
+		return nil
+	}
+	report, err := EnforceForeignKeys(db, path, opts)
+	require.NoError(t, err)
+	assert.False(t, report.Enforce)
+	assert.Equal(t, "", report.BackupPath)
+	assert.Equal(t, map[string]int64{"looks.project_id": 1}, report.Unresolved)
+	assert.Empty(t, report.Deleted)
+	assert.Empty(t, report.Nulled)
+	assert.Len(t, preFKFiles(t, path), 1)
+	assert.NotContains(t, logs.String(), "backup")
+	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM looks WHERE id = 'l-gone'"))
+}
+
+// Any relation that cleanup only reports guards its parent, including one
+// that is not canonical and names no parent column (the key is then id).
+func TestCleanupForeignKeyViolations_UnknownReferenceKeepsParent(t *testing.T) {
+	db := openTestDB(t)
+	execAll(t, db,
+		"CREATE TABLE projects (id TEXT PRIMARY KEY)",
+		"CREATE TABLE looks (id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id))",
+		"CREATE TABLE legacy_refs (id TEXT PRIMARY KEY, look_id TEXT REFERENCES looks)",
+		"INSERT INTO looks (id, project_id) VALUES ('l-used', 'gone'), ('l-free', 'gone')",
+		"INSERT INTO legacy_refs (id, look_id) VALUES ('r1', 'l-used'), ('r2', NULL)",
+	)
+	deleted, _, unresolved := cleanupInTx(t, db)
+	assert.Equal(t, map[string]int64{"looks.project_id": 1}, deleted)
+	assert.Equal(t, map[string]int64{"looks.project_id": 1}, unresolved)
+	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM looks WHERE id = 'l-used'"))
+	assert.Zero(t, queryCount(t, db, "SELECT count(*) FROM looks WHERE id = 'l-free'"))
+}

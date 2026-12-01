@@ -174,13 +174,27 @@ func EnforceForeignKeys(db *gorm.DB, dbPath string, opts EnforceOptions) (Foreig
 // anyRepairable reports whether cleanup would delete or NULL any row of
 // violations. It is only asked when no table needs a rebuild, so the schema
 // is already canonical and each relation resolves as it will in cleanup.
+// It uses cleanup's own condition, so rows that cleanup keeps (a parent a
+// Report child still uses) do not count.
 func anyRepairable(db *gorm.DB, violations []violationGroup) (bool, error) {
 	for _, g := range violations {
 		rel, err := resolveRelation(db, g)
 		if err != nil {
 			return false, err
 		}
-		if rel.action != CleanupReport {
+		if rel.action == CleanupReport {
+			continue
+		}
+		where, err := cleanupWhere(db, rel)
+		if err != nil {
+			return false, err
+		}
+		var found bool
+		if err := db.Raw(fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s WHERE %s)",
+			quoteIdent(rel.table), where)).Scan(&found).Error; err != nil {
+			return false, fmt.Errorf("check %s: %w", rel.key(), err)
+		}
+		if found {
 			return true, nil
 		}
 	}
@@ -459,9 +473,8 @@ type resolvedRelation struct {
 
 func (r resolvedRelation) key() string { return r.table + "." + r.column }
 
-// resolveRelation looks up g's columns and decides its cleanup action:
-// Report unless it is a single-column canonical relation, and Report for
-// SetNull on a NOT NULL column.
+// resolveRelation looks up g's columns and decides its cleanup action (see
+// relationAction).
 func resolveRelation(tx *gorm.DB, g violationGroup) (resolvedRelation, error) {
 	var cols []string
 	if err := tx.Raw(
@@ -469,35 +482,99 @@ func resolveRelation(tx *gorm.DB, g violationGroup) (resolvedRelation, error) {
 	).Scan(&cols).Error; err != nil {
 		return resolvedRelation{}, fmt.Errorf("read foreign key %d of %s: %w", g.fkid, g.table, err)
 	}
-	rel := resolvedRelation{table: g.table, column: strings.Join(cols, ","), parent: g.parent, action: CleanupReport}
-	if len(cols) != 1 {
-		return rel, nil
+	action, err := relationAction(tx, g.table, cols, g.parent)
+	if err != nil {
+		return resolvedRelation{}, err
 	}
+	return resolvedRelation{table: g.table, column: strings.Join(cols, ","), parent: g.parent, action: action}, nil
+}
+
+// relationAction is the cleanup action for the foreign key of table on cols
+// that references parent: Report unless it is a single-column canonical
+// relation, and Report for SetNull on a NOT NULL column.
+func relationAction(tx *gorm.DB, table string, cols []string, parent string) (CleanupAction, error) {
+	if len(cols) != 1 {
+		return CleanupReport, nil
+	}
+	action := CleanupReport
 	for _, spec := range CanonicalForeignKeys {
-		if spec.Table == g.table && spec.Column == cols[0] && spec.ParentTable == g.parent {
-			rel.action = spec.Cleanup
+		if spec.Table == table && spec.Column == cols[0] && spec.ParentTable == parent {
+			action = spec.Cleanup
 			break
 		}
 	}
-	if rel.action == CleanupSetNull {
+	if action == CleanupSetNull {
 		var notNull int
 		if err := tx.Raw(
-			"SELECT \"notnull\" FROM pragma_table_info(?) WHERE name = ?", g.table, cols[0],
+			"SELECT \"notnull\" FROM pragma_table_info(?) WHERE name = ?", table, cols[0],
 		).Scan(&notNull).Error; err != nil {
-			return rel, fmt.Errorf("read column %s.%s: %w", g.table, cols[0], err)
+			return action, fmt.Errorf("read column %s.%s: %w", table, cols[0], err)
 		}
 		if notNull != 0 {
-			rel.action = CleanupReport
+			action = CleanupReport
 		}
 	}
-	return rel, nil
+	return action, nil
+}
+
+// reportedReferenceGuards returns one SQL condition per foreign key into
+// parent whose violations cleanup only reports (for example cues.look_id ->
+// looks). Each condition is true when no row of that child table uses the
+// parent row, which the outer statement names by its table name.
+//
+// A CleanupDelete on parent ANDs these in, so cleanup never deletes a row
+// that a Report child still uses: deleting it would turn that child into a
+// violation cleanup cannot fix, and would delete live data (a cue in a live
+// project that uses a look of a purged project). The kept row stays a
+// violation and is reported, so the boot stays FK-off.
+func reportedReferenceGuards(tx *gorm.DB, parent string) ([]string, error) {
+	type fkColumn struct {
+		Child string
+		Fkid  int
+		From  string
+		To    sql.NullString
+	}
+	var refs []fkColumn
+	if err := tx.Raw(`SELECT m.name AS child, f.id AS fkid, f."from" AS "from", f."to" AS "to"
+		FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
+		WHERE m.type = 'table' AND f."table" = ?
+		ORDER BY m.name, f.id, f.seq`, parent).Scan(&refs).Error; err != nil {
+		return nil, fmt.Errorf("read foreign keys into %s: %w", parent, err)
+	}
+
+	var guards []string
+	for i := 0; i < len(refs); {
+		j := i
+		var cols, match []string
+		for ; j < len(refs) && refs[j].Child == refs[i].Child && refs[j].Fkid == refs[i].Fkid; j++ {
+			to := refs[j].To.String
+			if to == "" {
+				to = "id" // every canonical parent key is id
+			}
+			cols = append(cols, refs[j].From)
+			match = append(match, fmt.Sprintf("r.%s = %s.%s",
+				quoteIdent(refs[j].From), quoteIdent(parent), quoteIdent(to)))
+		}
+		action, err := relationAction(tx, refs[i].Child, cols, parent)
+		if err != nil {
+			return nil, err
+		}
+		if action == CleanupReport {
+			guards = append(guards, fmt.Sprintf("NOT EXISTS (SELECT 1 FROM %s r WHERE %s)",
+				quoteIdent(refs[i].Child), strings.Join(match, " AND ")))
+		}
+		i = j
+	}
+	return guards, nil
 }
 
 // CleanupForeignKeyViolations deletes or NULLs rows that violate a canonical
 // foreign key, per its Cleanup action, and reports what is left. It runs on
 // the caller's transaction (tx) and repeats, up to 10 passes, because
 // deleting a parent makes its children violations. Every statement is set
-// based: it acts on all rows whose parent is missing, never by rowid.
+// based: it acts on all rows whose parent is missing, never by rowid. A
+// Delete skips rows that a Report child still uses; those rows stay and are
+// reported as unresolved.
 func CleanupForeignKeyViolations(tx *gorm.DB) (deleted, nulled, unresolved map[string]int64, err error) {
 	deleted = map[string]int64{}
 	nulled = map[string]int64{}
@@ -556,17 +633,40 @@ func CleanupForeignKeyViolations(tx *gorm.DB) (deleted, nulled, unresolved map[s
 	return deleted, nulled, unresolved, nil
 }
 
+// cleanupWhere is the condition that selects the rows of rel.table that
+// rel's Delete or SetNull statement changes: rows whose parent is missing,
+// and for a Delete only rows that no Report child still uses (see
+// reportedReferenceGuards).
+func cleanupWhere(tx *gorm.DB, rel resolvedRelation) (string, error) {
+	child, col, parent := quoteIdent(rel.table), quoteIdent(rel.column), quoteIdent(rel.parent)
+	where := fmt.Sprintf("%s.%s IS NOT NULL AND NOT EXISTS (SELECT 1 FROM %s p WHERE p.`id` = %s.%s)",
+		child, col, parent, child, col)
+	if rel.action != CleanupDelete {
+		return where, nil
+	}
+	guards, err := reportedReferenceGuards(tx, rel.table)
+	if err != nil {
+		return "", err
+	}
+	for _, g := range guards {
+		where += " AND " + g
+	}
+	return where, nil
+}
+
 // applyCleanup runs rel's Delete or SetNull statement and returns the
 // number of rows it changed.
 func applyCleanup(tx *gorm.DB, rel resolvedRelation) (int64, error) {
-	child, col, parent := quoteIdent(rel.table), quoteIdent(rel.column), quoteIdent(rel.parent)
-	missing := fmt.Sprintf("%s.%s IS NOT NULL AND NOT EXISTS (SELECT 1 FROM %s p WHERE p.`id` = %s.%s)",
-		child, col, parent, child, col)
+	where, err := cleanupWhere(tx, rel)
+	if err != nil {
+		return 0, err
+	}
+	child, col := quoteIdent(rel.table), quoteIdent(rel.column)
 	var stmt string
 	if rel.action == CleanupDelete {
-		stmt = fmt.Sprintf("DELETE FROM %s WHERE %s", child, missing)
+		stmt = fmt.Sprintf("DELETE FROM %s WHERE %s", child, where)
 	} else {
-		stmt = fmt.Sprintf("UPDATE %s SET %s = NULL WHERE %s", child, col, missing)
+		stmt = fmt.Sprintf("UPDATE %s SET %s = NULL WHERE %s", child, col, where)
 	}
 	res := tx.Exec(stmt)
 	if res.Error != nil {

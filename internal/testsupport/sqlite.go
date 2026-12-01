@@ -37,9 +37,14 @@ func OpenMemoryDB(t testing.TB, dialector gorm.Dialector, cfg *gorm.Config) *gor
 }
 
 // OpenMemoryDBWithFK is OpenMemoryDB with SQLite foreign key enforcement
-// turned on. The schema is whatever the test creates (normally plain GORM
-// AutoMigrate, whose foreign keys have no ON DELETE action), so a missing
-// application-level child delete still fails the test.
+// turned on. The schema is whatever the test creates, normally plain GORM
+// AutoMigrate. That enforces only the foreign keys GORM derives from model
+// associations, with the ON DELETE action their tags set (none for most;
+// CASCADE on EffectFixture.Channels and FixtureGroup.Members). So a missing
+// application-level child delete on those relations still fails the test.
+// The canonical FKs that have no association (for example
+// fixture_values.fixture_id) are not created, so tests do not check them;
+// see lacylights-go#139.
 func OpenMemoryDBWithFK(t testing.TB, dialector gorm.Dialector, cfg *gorm.Config) *gorm.DB {
 	t.Helper()
 	db := OpenMemoryDB(t, dialector, cfg)
