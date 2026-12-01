@@ -56,9 +56,7 @@ func Connect(cfg Config) (*gorm.DB, error) {
 		},
 	)
 
-	// Open the database with SQLite-specific settings
-	// Note: We use the same pragmas as Prisma for compatibility
-	dsn := fmt.Sprintf("%s?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=5000", dbPath)
+	dsn := buildDSN(dbPath)
 
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		Logger:                 gormLogger,
@@ -96,4 +94,19 @@ func Close() error {
 		return sqlDB.Close()
 	}
 	return nil
+}
+
+// buildDSN returns the SQLite DSN for dbPath with the connection pragmas.
+//
+// glebarez/go-sqlite only applies pragmas given as `_pragma=name(value)`
+// query params; mattn-style params such as `_journal_mode=WAL` or
+// `_synchronous=NORMAL` are silently ignored, so they must not be used.
+// The driver runs each `_pragma` on every new connection.
+//
+// WAL journal mode with synchronous FULL is the user's choice (2026-11-30):
+// concurrent readers during writes, with every commit durable on power loss.
+// busy_timeout(5000) waits up to 5s on a locked database instead of failing.
+// Foreign key enforcement is intentionally NOT enabled here (FK2).
+func buildDSN(dbPath string) string {
+	return dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
 }
