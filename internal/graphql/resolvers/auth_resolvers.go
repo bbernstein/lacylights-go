@@ -1196,6 +1196,34 @@ func (r *Resolver) getAccessibleGroupIDs(ctx context.Context) ([]string, error) 
 	return middleware.GetUserGroupIDs(ctx), nil
 }
 
+// projectForBackReference resolves a `project: Project!` back-reference field
+// (for example Look.project) with tenant isolation.
+//
+// With auth disabled, or for a system admin, it behaves exactly like
+// ProjectRepo.FindByID (a missing or soft-deleted project yields nil, nil).
+// With auth enabled it returns ErrNotAuthenticated for an unauthenticated
+// caller and ErrNotAuthorized when the project is not accessible to the
+// caller's groups (including missing, soft-deleted and group-less projects).
+// An empty, non-nil group list never bypasses the check.
+func (r *Resolver) projectForBackReference(ctx context.Context, projectID string) (*models.Project, error) {
+	groupIDs, err := r.getAccessibleGroupIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if groupIDs == nil {
+		return r.ProjectRepo.FindByID(ctx, projectID)
+	}
+
+	project, err := r.ProjectRepo.FindByIDWithGroupCheck(ctx, projectID, groupIDs)
+	if err != nil {
+		return nil, err
+	}
+	if project == nil {
+		return nil, ErrNotAuthorized
+	}
+	return project, nil
+}
+
 // toAuthUser converts a User model to an AuthUser response.
 func (r *Resolver) toAuthUser(user *models.User) *generated.AuthUser {
 	if user == nil {
