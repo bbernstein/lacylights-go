@@ -11512,22 +11512,34 @@ type Mutation {
   Eos imports, model pickers); existing fixtures keep their definitions.
   """
   setFixtureSourcePrecedence(order: [FixtureSource!]!): [FixtureSource!]!
+  "Requires an authenticated user or approved device when authentication is enabled."
   createFixtureDefinition(
     input: CreateFixtureDefinitionInput!
   ): FixtureDefinition!
+  """
+  Import a fixture from OFL JSON. replace=true replaces an existing OFL
+  definition with the same manufacturer/model.
+  Requires an authenticated user or approved device when authentication is enabled.
+  """
   importOFLFixture(input: ImportOFLFixtureInput!): FixtureDefinition!
   """
   Import GDTF fixture types (description.xml contents). Each file is imported
   in its own transaction; a failed file does not fail the others.
+  Requires an authenticated user or approved device when authentication is enabled.
   """
   importGdtfFixtures(files: [GdtfFileInput!]!, options: GdtfImportOptions): GdtfImportResult!
+  "Admin only when authentication is enabled."
   updateFixtureDefinition(
     id: ID!
     input: CreateFixtureDefinitionInput!
   ): FixtureDefinition!
+  "Admin only when authentication is enabled."
   deleteFixtureDefinition(id: ID!): Boolean!
+  "Requires an authenticated user or approved device when authentication is enabled."
   bulkCreateFixtureDefinitions(input: BulkFixtureDefinitionCreateInput!): [FixtureDefinition!]!
+  "Admin only when authentication is enabled."
   bulkUpdateFixtureDefinitions(input: BulkFixtureDefinitionUpdateInput!): [FixtureDefinition!]!
+  "Admin only when authentication is enabled."
   bulkDeleteFixtureDefinitions(definitionIds: [ID!]!): BulkDeleteResult!
 
   # Fixture Instances
@@ -11689,6 +11701,10 @@ type Mutation {
   # Native LacyLights Import/Export
   exportProject(projectId: ID!, options: ExportOptionsInput): ExportResult!
     @deprecated(reason: "Use Query.projectExport")
+  """
+  When authentication is enabled, MERGE requires access to targetProjectId,
+  or authentication when targetProjectId is omitted.
+  """
   importProject(jsonContent: String!, options: ImportOptionsInput!): ImportResult!
 
   # QLC+ Import/Export (data-modifying operations)
@@ -11710,6 +11726,7 @@ type Mutation {
     @deprecated(reason: "Use Query.projectExportEos")
 
   # Settings
+  "Admin only when authentication is enabled."
   updateSetting(input: UpdateSettingInput!): Setting!
   updateFadeUpdateRate(rateHz: Int!): Boolean!
 
@@ -11726,13 +11743,15 @@ type Mutation {
   resetAPTimeout: Boolean!
 
   # Version Management
+  "Admin only when authentication is enabled."
   updateRepository(repository: String!, version: String): UpdateResult!
+  "Admin only when authentication is enabled."
   updateAllRepositories: [UpdateResult!]!
 
   # Open Fixture Library
-  "Trigger an OFL import/update operation"
+  "Trigger an OFL import/update operation. Admin only when authentication is enabled."
   triggerOFLImport(options: OFLImportOptionsInput): OFLImportResult!
-  "Cancel an ongoing OFL import"
+  "Cancel an ongoing OFL import. Admin only when authentication is enabled."
   cancelOFLImport: Boolean!
 
   # Effect Management
