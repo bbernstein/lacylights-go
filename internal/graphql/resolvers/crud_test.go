@@ -1,6 +1,7 @@
 package resolvers
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -3041,6 +3042,12 @@ func TestProject_LookBoards_ReturnsOnlyProjectBoards(t *testing.T) {
 	require.NoError(t, r.db.Model(&models.LookBoard{}).Where("id = ?", a).Update("created_at", t0).Error)
 	require.NoError(t, r.db.Model(&models.LookBoard{}).Where("id = ?", b).Update("created_at", t1).Error)
 
+	// Give board B a button so the nested `buttons` selection is a real check.
+	look := &models.Look{Name: "Look B", ProjectID: p1}
+	require.NoError(t, r.LookRepo.Create(context.Background(), look))
+	button := &models.LookBoardButton{LookBoardID: b, LookID: look.ID}
+	require.NoError(t, r.LookBoardRepo.CreateButton(context.Background(), button))
+
 	var resp struct {
 		Project struct {
 			ID         string `json:"id"`
@@ -3065,7 +3072,9 @@ func TestProject_LookBoards_ReturnsOnlyProjectBoards(t *testing.T) {
 	for _, board := range boards {
 		assert.NotEqual(t, other, board.ID, "board of another project must not leak in")
 	}
-	assert.NotNil(t, boards[0].Buttons)
+	require.Len(t, boards[0].Buttons, 1, "board B's button resolves through Project.lookBoards")
+	assert.Equal(t, button.ID, boards[0].Buttons[0].ID)
+	assert.Empty(t, boards[1].Buttons, "board A has no buttons")
 }
 
 // TestProjects_LookBoards_Nested verifies lookBoards resolves per project in a list query.

@@ -7291,8 +7291,12 @@ func (r *queryResolver) LookBoardsByIds(ctx context.Context, ids []string) ([]*m
 	}
 
 	var lookBoards []*models.LookBoard
-	// Per-call cache of project access, keyed by project ID.
-	projectAccessible := map[string]bool{}
+	// Per-call cache of project access, keyed by project ID. Only needed when
+	// results are filtered by group.
+	var projectAccessible map[string]bool
+	if groupIDs != nil {
+		projectAccessible = map[string]bool{}
+	}
 
 	for _, id := range ids {
 		var board models.LookBoard
@@ -7303,9 +7307,9 @@ func (r *queryResolver) LookBoardsByIds(ctx context.Context, ids []string) ([]*m
 		if groupIDs != nil {
 			accessible, checked := projectAccessible[board.ProjectID]
 			if !checked {
-				project, err := r.ProjectRepo.FindByIDWithGroupCheck(ctx, board.ProjectID, groupIDs)
-				if err != nil {
-					return nil, err
+				project, perr := r.ProjectRepo.FindByIDWithGroupCheck(ctx, board.ProjectID, groupIDs)
+				if perr != nil {
+					return nil, perr
 				}
 				accessible = project != nil
 				projectAccessible[board.ProjectID] = accessible
