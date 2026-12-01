@@ -299,10 +299,12 @@ func rehydrateStub(tx *gorm.DB, orphanID string, r orphanRepresentative, rep *Or
 			IsDiscrete:   ic.IsDiscrete,
 			DefinitionID: orphanID,
 		}
-		if err := tx.Create(&ch).Error; err != nil {
-			return fmt.Errorf("create stub channel: %w", err)
-		}
 		channels = append(channels, ch)
+	}
+	if len(channels) > 0 {
+		if err := tx.CreateInBatches(&channels, 100).Error; err != nil {
+			return fmt.Errorf("create stub channels: %w", err)
+		}
 	}
 
 	modeName := deref(r.ModeName)
@@ -342,10 +344,13 @@ func rehydrateStub(tx *gorm.DB, orphanID string, r orphanRepresentative, rep *Or
 			return fmt.Errorf("create stub mode: %w", err)
 		}
 	}
+	modeChannels := make([]models.ModeChannel, 0, len(channels))
 	for _, ch := range channels {
-		mc := models.ModeChannel{ID: cuid.New(), ModeID: mode.ID, ChannelID: ch.ID, Offset: ch.Offset}
-		if err := tx.Create(&mc).Error; err != nil {
-			return fmt.Errorf("create stub mode channel: %w", err)
+		modeChannels = append(modeChannels, models.ModeChannel{ID: cuid.New(), ModeID: mode.ID, ChannelID: ch.ID, Offset: ch.Offset})
+	}
+	if len(modeChannels) > 0 {
+		if err := tx.CreateInBatches(&modeChannels, 100).Error; err != nil {
+			return fmt.Errorf("create stub mode channels: %w", err)
 		}
 	}
 	return nil

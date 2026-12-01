@@ -227,7 +227,7 @@ func createDefinition(tx *gorm.DB, plan *importPlan, hash string, payload []byte
 	if err := tx.Create(def).Error; err != nil {
 		return nil, fmt.Errorf("create definition: %w", err)
 	}
-	if err := writePlan(tx, id, plan); err != nil {
+	if err := writePlan(tx, id, plan, nil); err != nil {
 		return nil, err
 	}
 	return def, nil
@@ -235,9 +235,15 @@ func createDefinition(tx *gorm.DB, plan *importPlan, hash string, payload []byte
 
 // updateDefinition rebuilds an existing definition's channels and modes in
 // place. Its ID and RefID stay, so fixture instances keep referencing it;
-// instances keep their own copied channels, as with OFL updates. Warnings
-// report the patched fixtures affected.
+// instances keep their own copied channels, as with OFL updates. A mode
+// whose name survives keeps its old mode ID, as with OFL updates and
+// updateFixtureDefinition, so clients holding a mode ID from before the
+// re-import still resolve it. Warnings report the patched fixtures affected.
 func updateDefinition(tx *gorm.DB, def *models.FixtureDefinition, plan *importPlan, hash string, payload []byte) ([]string, error) {
+	reuse, err := repositories.ModeIDsByName(tx, def.ID)
+	if err != nil {
+		return nil, fmt.Errorf("load existing modes: %w", err)
+	}
 	if err := repositories.DeleteDefinitionChildren(tx, def.ID); err != nil {
 		return nil, fmt.Errorf("delete existing children: %w", err)
 	}
@@ -252,7 +258,7 @@ func updateDefinition(tx *gorm.DB, def *models.FixtureDefinition, plan *importPl
 		Updates(def).Error; err != nil {
 		return nil, fmt.Errorf("update definition: %w", err)
 	}
-	if err := writePlan(tx, def.ID, plan); err != nil {
+	if err := writePlan(tx, def.ID, plan, reuse); err != nil {
 		return nil, err
 	}
 	return instanceWarnings(tx, def.ID, plan)
@@ -286,7 +292,11 @@ func instanceWarnings(tx *gorm.DB, defID string, plan *importPlan) ([]string, er
 
 // writePlan creates the plan's channel definitions, modes and mode channels
 // for definition defID.
-func writePlan(tx *gorm.DB, defID string, plan *importPlan) error {
+//
+// reuseModeIDs (nil on create) maps mode name to an ID to reuse. Each entry
+// is consumed on first use, so a second mode with the same name gets a fresh
+// ID instead of colliding on the fixture_modes primary key.
+func writePlan(tx *gorm.DB, defID string, plan *importPlan, reuseModeIDs map[string]string) error {
 	channelIDs := make([]string, len(plan.Channels))
 	channels := make([]models.ChannelDefinition, len(plan.Channels))
 	for i, ch := range plan.Channels {
@@ -310,7 +320,12 @@ func writePlan(tx *gorm.DB, defID string, plan *importPlan) error {
 		}
 	}
 	for _, pm := range plan.Modes {
-		modeID := cuid.New()
+		modeID, ok := reuseModeIDs[pm.Name]
+		if ok {
+			delete(reuseModeIDs, pm.Name)
+		} else {
+			modeID = cuid.New()
+		}
 		mode := &models.FixtureMode{
 			ID:           modeID,
 			Name:         pm.Name,

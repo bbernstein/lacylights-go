@@ -479,3 +479,40 @@ func TestFixtureDefinition_ManyModeChannelsAreBatched(t *testing.T) {
 		t.Fatalf("after remap: mode channels = %d, want %d", n, want)
 	}
 }
+
+// TestRemapExistingModes_ManyModes pins that the remap reads mode channels
+// with a definition-scoped subquery rather than binding one variable per mode,
+// so a definition with more modes than SQLite's variable limit (32766) still
+// remaps when updateFixtureDefinition is called with modes omitted.
+func TestRemapExistingModes_ManyModes(t *testing.T) {
+	_, resolver, cleanup := testSetup(t)
+	defer cleanup()
+	db := resolver.db
+	def, mode := seedDefinitionWithMode(t, resolver)
+
+	const n = 33000
+	extra := make([]models.FixtureMode, n)
+	for i := range extra {
+		extra[i] = models.FixtureMode{ID: cuid.New(), Name: fmt.Sprintf("X%05d", i), DefinitionID: def.ID}
+	}
+	if err := db.CreateInBatches(&extra, 500).Error; err != nil {
+		t.Fatalf("create modes: %v", err)
+	}
+
+	modes, modeChannels, err := remapExistingModes(db, def.ID, channelIDsByName(t, db, def.ID))
+	if err != nil {
+		t.Fatalf("remapExistingModes: %v", err)
+	}
+	if len(modes) != n+1 {
+		t.Errorf("modes = %d, want %d", len(modes), n+1)
+	}
+	got := 0
+	for _, mc := range modeChannels {
+		if mc.ModeID == mode.ID {
+			got++
+		}
+	}
+	if got != 2 {
+		t.Errorf("mode channels of M = %d, want 2", got)
+	}
+}

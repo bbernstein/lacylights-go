@@ -114,10 +114,6 @@ func remapExistingModes(tx *gorm.DB, definitionID string, channelIDByName map[st
 	if len(modes) == 0 {
 		return nil, nil, nil
 	}
-	modeIDs := make([]string, len(modes))
-	for i, m := range modes {
-		modeIDs[i] = m.ID
-	}
 
 	type row struct {
 		ModeID      string
@@ -127,7 +123,10 @@ func remapExistingModes(tx *gorm.DB, definitionID string, channelIDByName map[st
 	if err := tx.Table("mode_channels").
 		Select("mode_channels.mode_id AS mode_id, channel_definitions.name AS channel_name").
 		Joins("JOIN channel_definitions ON channel_definitions.id = mode_channels.channel_id").
-		Where("mode_channels.mode_id IN ?", modeIDs).
+		// A subquery, not a bound ID list, so a definition with more modes
+		// than SQLite's variable limit still remaps (as in
+		// DeleteDefinitionChildren).
+		Where("mode_channels.mode_id IN (SELECT id FROM fixture_modes WHERE definition_id = ?)", definitionID).
 		Order(`mode_channels.mode_id ASC, mode_channels."offset" ASC, mode_channels.id ASC`).
 		Scan(&rows).Error; err != nil {
 		return nil, nil, fmt.Errorf("load mode channels: %w", err)
