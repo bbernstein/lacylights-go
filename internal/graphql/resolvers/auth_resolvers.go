@@ -398,6 +398,12 @@ var userOwnedModels = []any{
 // devices that name the user as default user or approver keep existing with
 // those columns set to NULL. Everything happens in one transaction. Cached
 // sessions are dropped after commit.
+//
+// Concurrent logins and session reads cannot bring a deleted user's session
+// back (go#136): with foreign keys on, a login that races the delete fails on
+// sessions.user_id, and the session cache refuses to re-cache any session
+// that was read from the database before LogoutAll ran
+// (session.Cache.SetIfNotInvalidatedSince).
 func (r *Resolver) deleteUser(ctx context.Context, id string) (bool, error) {
 	if err := r.requireAdmin(ctx); err != nil {
 		return false, err

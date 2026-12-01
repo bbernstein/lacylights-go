@@ -73,19 +73,21 @@ func (m *Manager) Create(ctx context.Context, input CreateSessionInput) (*Sessio
 		LastActivityAt: time.Now(),
 	}
 
+	start := time.Now()
 	if err := m.db.WithContext(ctx).Create(session).Error; err != nil {
 		return nil, err
 	}
 
-	// Cache the session for fast lookups
-	m.cache.Set(tokenHash, &CachedSession{
+	// Cache the session for fast lookups, unless the user's sessions were
+	// invalidated (logout-all, user deletion) while the row was written.
+	m.cache.SetIfNotInvalidatedSince(tokenHash, &CachedSession{
 		UserID:    input.UserID,
 		Email:     input.Email,
 		Role:      input.Role,
 		SessionID: sessionID,
 		DeviceID:  input.DeviceID,
 		ExpiresAt: input.ExpiresAt,
-	})
+	}, start)
 
 	return &SessionInfo{
 		SessionID: sessionID,
@@ -103,6 +105,7 @@ func (m *Manager) GetByTokenHash(ctx context.Context, tokenHash string) (*Cached
 	}
 
 	// Fall back to database
+	start := time.Now()
 	var session models.Session
 	if err := m.db.WithContext(ctx).
 		Preload("User").
@@ -125,7 +128,9 @@ func (m *Manager) GetByTokenHash(ctx context.Context, tokenHash string) (*Cached
 		cached.Email = session.User.Email
 		cached.Role = session.User.Role
 	}
-	m.cache.Set(tokenHash, cached)
+	// Populate the cache only if the user's sessions were not invalidated
+	// (logout-all, user deletion) after this read started (go#136).
+	m.cache.SetIfNotInvalidatedSince(tokenHash, cached, start)
 
 	return cached, nil
 }

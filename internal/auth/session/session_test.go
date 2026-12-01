@@ -920,3 +920,135 @@ func TestHashString(t *testing.T) {
 	// Hash should be 64 characters (SHA-256 hex encoding)
 	assert.Len(t, hash1, 64)
 }
+
+// =====================
+// Invalidation guard tests (go#136)
+// =====================
+
+func TestCache_SetIfNotInvalidatedSince_SkipsAfterUserInvalidation(t *testing.T) {
+	cache := NewCache(CacheConfig{MaxSize: 10, TTL: time.Hour})
+	defer cache.Stop()
+
+	since := time.Now()
+	cache.DeleteByUserID("u1")
+
+	ok := cache.SetIfNotInvalidatedSince("h", &CachedSession{
+		UserID:    "u1",
+		SessionID: "s1",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}, since)
+	assert.False(t, ok)
+
+	_, hit := cache.Get("h")
+	assert.False(t, hit)
+}
+
+func TestCache_SetIfNotInvalidatedSince_SetsWhenInvalidationBeforeStart(t *testing.T) {
+	cache := NewCache(CacheConfig{MaxSize: 10, TTL: time.Hour})
+	defer cache.Stop()
+
+	cache.DeleteByUserID("u1")
+	since := time.Now()
+
+	ok := cache.SetIfNotInvalidatedSince("h", &CachedSession{
+		UserID:    "u1",
+		SessionID: "s1",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}, since)
+	assert.True(t, ok)
+
+	cached, hit := cache.Get("h")
+	require.True(t, hit)
+	assert.Equal(t, "u1", cached.UserID)
+}
+
+func TestCache_SetIfNotInvalidatedSince_OtherUserUnaffected(t *testing.T) {
+	cache := NewCache(CacheConfig{MaxSize: 10, TTL: time.Hour})
+	defer cache.Stop()
+
+	since := time.Now()
+	cache.DeleteByUserID("u1")
+
+	ok := cache.SetIfNotInvalidatedSince("h2", &CachedSession{
+		UserID:    "u2",
+		SessionID: "s2",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}, since)
+	assert.True(t, ok)
+
+	cached, hit := cache.Get("h2")
+	require.True(t, hit)
+	assert.Equal(t, "u2", cached.UserID)
+}
+
+func TestCache_Cleanup_PrunesOldInvalidations(t *testing.T) {
+	cache := NewCache(CacheConfig{MaxSize: 10, TTL: 10 * time.Millisecond})
+	defer cache.Stop()
+
+	cache.DeleteByUserID("u1")
+	time.Sleep(20 * time.Millisecond)
+	cache.cleanup()
+
+	cache.mu.RLock()
+	defer cache.mu.RUnlock()
+	assert.Empty(t, cache.invalidatedAt)
+}
+
+func TestManager_Create_DoesNotCacheForUserInvalidatedDuringCreate(t *testing.T) {
+	db := setupTestDB(t)
+	const userID = "user-race-create"
+	// Parent row for the session (foreign keys are enforced).
+	createTestUser(t, db, userID, "race-create@example.com", "USER")
+
+	manager := NewManager(db, ManagerConfig{CacheMaxSize: 100, CacheTTL: 5 * time.Minute})
+	defer manager.cache.Stop()
+
+	// Simulate deleteUser/LogoutAll invalidating the user's cached sessions
+	// while the session row is being written.
+	require.NoError(t, db.Callback().Create().After("gorm:create").Register("test:invalidate", func(*gorm.DB) {
+		manager.cache.DeleteByUserID(userID)
+	}))
+
+	info, err := manager.Create(context.Background(), CreateSessionInput{
+		UserID:    userID,
+		Email:     "race-create@example.com",
+		Role:      "USER",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, info)
+
+	assert.Equal(t, 0, manager.cache.Size())
+}
+
+func TestManager_GetByTokenHash_DoesNotCacheForUserInvalidatedDuringRead(t *testing.T) {
+	db := setupTestDB(t)
+	const userID = "user-race-read"
+	createTestUser(t, db, userID, "race-read@example.com", "USER")
+
+	manager := NewManager(db, ManagerConfig{CacheMaxSize: 100, CacheTTL: 5 * time.Minute})
+	defer manager.cache.Stop()
+
+	ctx := context.Background()
+	info, err := manager.Create(ctx, CreateSessionInput{
+		UserID:    userID,
+		Email:     "race-read@example.com",
+		Role:      "USER",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	manager.cache.Clear()
+
+	// Simulate deleteUser/LogoutAll invalidating the user's cached sessions
+	// while the session row is being read from the database.
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:invalidate", func(*gorm.DB) {
+		manager.cache.DeleteByUserID(userID)
+	}))
+
+	cached, err := manager.GetByTokenHash(ctx, info.TokenHash)
+	require.NoError(t, err)
+	require.NotNil(t, cached)
+	assert.Equal(t, userID, cached.UserID)
+
+	assert.Equal(t, 0, manager.cache.Size())
+}
