@@ -114,6 +114,11 @@ The fade engine (`internal/services/fade/`) handles smooth DMX transitions:
   `fixture_source_backfill`), then `ofl.ReclassifyLegacyImportsFromBundle` moves hashless legacy
   OFL rows to OFL when their channels match the embedded bundle (flag `ofl_legacy_source_backfill`).
   `migrations.RepairOrphanedFixtureDefinitions` runs on every start and relinks or rehydrates instances whose definition is missing.
+  It is the one deliberate exception to the precedence rule above: the orphans it repairs were left
+  by the old OFL replace/update code, so its manufacturer/model relink ranks OFL rows first, then a
+  row with the instance's mode, and only then the `fixture_source_precedence` order (validated the
+  same way, so an invalid stored value means the default order). It uses raw SQL because
+  `migrations` cannot import `repositories`.
 - Definition mutation auth (auth enabled only): create/bulkCreate/importOFLFixture (incl. replace)/importGdtfFixtures
   require authentication (user or approved device); update/bulkUpdate/delete/bulkDelete/triggerOFLImport/cancelOFLImport
   and setFixtureSourcePrecedence require admin. updateSetting/updateRepository/updateAllRepositories are admin-only;

@@ -431,7 +431,13 @@ func (r *FixtureRepository) CreateMode(ctx context.Context, mode *models.Fixture
 	return r.db.WithContext(ctx).Create(mode).Error
 }
 
-// CreateModeChannels creates multiple mode channels.
+// modeChannelInsertBatch bounds each mode_channels INSERT so a large
+// definition (many modes of many channels) stays under SQLite's
+// bound-variable limit.
+const modeChannelInsertBatch = 100
+
+// CreateModeChannels creates multiple mode channels, in batches of
+// modeChannelInsertBatch rows.
 func (r *FixtureRepository) CreateModeChannels(ctx context.Context, modeChannels []models.ModeChannel) error {
 	if len(modeChannels) == 0 {
 		return nil
@@ -441,7 +447,7 @@ func (r *FixtureRepository) CreateModeChannels(ctx context.Context, modeChannels
 			modeChannels[i].ID = cuid.New()
 		}
 	}
-	return r.db.WithContext(ctx).Create(&modeChannels).Error
+	return r.db.WithContext(ctx).CreateInBatches(&modeChannels, modeChannelInsertBatch).Error
 }
 
 // FindInstanceByRefID resolves a fixture instance by (project, refID).

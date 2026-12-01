@@ -116,6 +116,78 @@ func TestDeleteDefinitionChildren_CrossDefinitionModeChannel(t *testing.T) {
 	}
 }
 
+// A mode of another definition that loses a cross-definition mode channel
+// in the middle is renumbered to 0..n-1 and its channel_count recomputed.
+func TestDeleteDefinitionChildren_RenumbersForeignMode(t *testing.T) {
+	testDB, cleanup := setupTestDB(t)
+	defer cleanup()
+	db := testDB.DB
+
+	defA, _, chansA := seedDefinitionWithChildren(t, db, "A")
+	_, modeB, chansB := seedDefinitionWithChildren(t, db, "B")
+
+	// B's mode becomes [B.Dimmer@0, A.Strobe@1, B.Strobe@2], channel_count 3.
+	if err := db.Model(&models.ModeChannel{}).Where("mode_id = ? AND channel_id = ?", modeB.ID, chansB[1].ID).
+		Update("offset", 2).Error; err != nil {
+		t.Fatalf("move B mode channel: %v", err)
+	}
+	cross := models.ModeChannel{ID: cuid.New(), ModeID: modeB.ID, ChannelID: chansA[1].ID, Offset: 1}
+	if err := db.Create(&cross).Error; err != nil {
+		t.Fatalf("create cross mode channel: %v", err)
+	}
+	if err := db.Model(&models.FixtureMode{}).Where("id = ?", modeB.ID).Update("channel_count", 3).Error; err != nil {
+		t.Fatalf("set channel_count: %v", err)
+	}
+
+	if err := DeleteDefinitionChildren(db, defA.ID); err != nil {
+		t.Fatalf("DeleteDefinitionChildren: %v", err)
+	}
+
+	var mcs []models.ModeChannel
+	if err := db.Where("mode_id = ?", modeB.ID).Order(`"offset" ASC`).Find(&mcs).Error; err != nil {
+		t.Fatalf("load B mode channels: %v", err)
+	}
+	if len(mcs) != 2 || mcs[0].ChannelID != chansB[0].ID || mcs[0].Offset != 0 ||
+		mcs[1].ChannelID != chansB[1].ID || mcs[1].Offset != 1 {
+		t.Errorf("B mode channels = %+v, want B.Dimmer@0, B.Strobe@1", mcs)
+	}
+	var mode models.FixtureMode
+	if err := db.First(&mode, "id = ?", modeB.ID).Error; err != nil {
+		t.Fatalf("load B mode: %v", err)
+	}
+	if mode.ChannelCount != 2 {
+		t.Errorf("B channel_count = %d, want 2", mode.ChannelCount)
+	}
+}
+
+// A definition with more channels than SQLite's bound-variable limit
+// (32766) must still have its children deleted.
+func TestDeleteDefinitionChildren_ManyChannels(t *testing.T) {
+	testDB, cleanup := setupTestDB(t)
+	defer cleanup()
+	db := testDB.DB
+
+	def, _, _ := seedDefinitionWithChildren(t, db, "Huge")
+	const n = 33000
+	chans := make([]models.ChannelDefinition, n)
+	for i := range chans {
+		chans[i] = models.ChannelDefinition{ID: cuid.New(), Name: "C", Type: "OTHER", Offset: i + 2, DefinitionID: def.ID}
+	}
+	if err := db.CreateInBatches(&chans, 500).Error; err != nil {
+		t.Fatalf("create channels: %v", err)
+	}
+
+	if err := DeleteDefinitionChildren(db, def.ID); err != nil {
+		t.Fatalf("DeleteDefinitionChildren: %v", err)
+	}
+	if got := countWhere(t, db, &models.ChannelDefinition{}, "definition_id = ?", def.ID); got != 0 {
+		t.Errorf("channel_definitions = %d, want 0", got)
+	}
+	if got := countWhere(t, db, &models.ModeChannel{}, "1 = 1"); got != 0 {
+		t.Errorf("mode_channels = %d, want 0", got)
+	}
+}
+
 func TestDeleteDefinitionChildren_NoChildren(t *testing.T) {
 	testDB, cleanup := setupTestDB(t)
 	defer cleanup()

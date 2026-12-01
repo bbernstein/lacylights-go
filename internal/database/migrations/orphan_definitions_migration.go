@@ -138,7 +138,7 @@ func repairOrphan(tx *gorm.DB, orphanID string, precedence []string, rep *Orphan
 	}
 	r := reps[0]
 
-	target, err := findRelinkTarget(tx, orphanID, r, precedence)
+	target, err := findRelinkTarget(tx, orphanID, r, precedence, rep.Unresolved)
 	if err != nil {
 		return err
 	}
@@ -166,8 +166,11 @@ func repairOrphan(tx *gorm.DB, orphanID string, precedence []string, rep *Orphan
 }
 
 // findRelinkTarget returns the definition the orphan's instances should
-// point at, or "" when there is none.
-func findRelinkTarget(tx *gorm.DB, orphanID string, r orphanRepresentative, precedence []string) (string, error) {
+// point at, or "" when there is none. Stubs rehydrated earlier in this run
+// (newStubs) are never candidates: they only describe their own orphan, and
+// relinking another orphan to one would discard that orphan's surviving
+// channels and modes in the garbage-collection step.
+func findRelinkTarget(tx *gorm.DB, orphanID string, r orphanRepresentative, precedence, newStubs []string) (string, error) {
 	// B0: lineage. A definition re-created by the old OFL code kept the
 	// original ID as its ref_id.
 	var lineage []string
@@ -193,6 +196,7 @@ func findRelinkTarget(tx *gorm.DB, orphanID string, r orphanRepresentative, prec
 		ORDER BY d.created_at ASC, d.id ASC`, modeName, modeName, mfr, model).Scan(&cands).Error; err != nil {
 		return "", fmt.Errorf("candidate lookup: %w", err)
 	}
+	cands = slices.DeleteFunc(cands, func(c relinkCandidate) bool { return slices.Contains(newStubs, c.ID) })
 	if len(cands) == 0 {
 		return "", nil
 	}
@@ -377,19 +381,21 @@ func collectOrphanChildren(tx *gorm.DB, rep *OrphanRepairReport) error {
 	rep.DeletedModeChannels += int(res.RowsAffected)
 
 	for _, modeID := range affected {
-		if err := renumberModeChannels(tx, modeID); err != nil {
+		if err := RenumberModeChannels(tx, modeID); err != nil {
 			return fmt.Errorf("renumber mode %s: %w", modeID, err)
 		}
 	}
 	return nil
 }
 
-// renumberModeChannels closes the offset gaps in a mode to 0..n-1, keeping
+// RenumberModeChannels closes the offset gaps in a mode to 0..n-1, keeping
 // their order, and sets channel_count = n. Rows are updated in ascending
 // offset order; each new offset is no greater than the old one and every
 // lower offset is already taken by an earlier row, so the legacy UNIQUE
-// (mode_id, offset) index never sees a collision.
-func renumberModeChannels(tx *gorm.DB, modeID string) error {
+// (mode_id, offset) index never sees a collision. It is exported for
+// repositories.DeleteDefinitionChildren (this package cannot import
+// repositories, but repositories may import it).
+func RenumberModeChannels(tx *gorm.DB, modeID string) error {
 	var rows []struct {
 		ID     string
 		Offset int
@@ -410,9 +416,10 @@ func renumberModeChannels(tx *gorm.DB, modeID string) error {
 }
 
 // readSourcePrecedence returns the stored fixture source precedence,
-// completed like repositories.ParseFixtureSourcePrecedence: unknown or
-// duplicate names are dropped, then any missing default source is appended
-// in default order. A missing table or row, a read error or invalid JSON
+// validated and completed like repositories.FixtureSourcePrecedence: a
+// stored list with an unknown or duplicate name is invalid and yields the
+// default order; a valid list gets any missing default source appended in
+// default order. A missing table or row, a read error or invalid JSON also
 // yields the default order.
 func readSourcePrecedence(tx *gorm.DB, hasSettings bool) []string {
 	if !hasSettings {
@@ -430,14 +437,17 @@ func readSourcePrecedence(tx *gorm.DB, hasSettings bool) []string {
 	return completeSourcePrecedence(stored)
 }
 
-// completeSourcePrecedence keeps the known, first-listed sources of order and
-// appends the missing defaults in default order.
+// completeSourcePrecedence mirrors repositories.ParseFixtureSourcePrecedence,
+// whose callers fall back to the default order on an error: any unknown or
+// duplicate source makes the whole list invalid, so the default order is
+// returned. Otherwise the missing defaults are appended in default order.
 func completeSourcePrecedence(order []string) []string {
 	out := make([]string, 0, len(models.DefaultFixtureSourcePrecedence))
 	for _, src := range order {
-		if slices.Contains(models.DefaultFixtureSourcePrecedence, src) && !slices.Contains(out, src) {
-			out = append(out, src)
+		if !slices.Contains(models.DefaultFixtureSourcePrecedence, src) || slices.Contains(out, src) {
+			return slices.Clone(models.DefaultFixtureSourcePrecedence)
 		}
+		out = append(out, src)
 	}
 	for _, src := range models.DefaultFixtureSourcePrecedence {
 		if !slices.Contains(out, src) {

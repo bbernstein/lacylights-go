@@ -2170,6 +2170,30 @@ func TestFixtureRepository_CreateMode(t *testing.T) {
 	}
 }
 
+// TestFixtureRepository_CreateModeChannels_ManyRows creates more mode
+// channels than one INSERT can bind (4 columns x 9000 rows > 32766).
+func TestFixtureRepository_CreateModeChannels_ManyRows(t *testing.T) {
+	testDB, cleanup := setupTestDB(t)
+	defer cleanup()
+	repo := NewFixtureRepository(testDB.DB)
+
+	const n = 9000
+	mcs := make([]models.ModeChannel, n)
+	for i := range mcs {
+		mcs[i] = models.ModeChannel{ModeID: "mode-big", ChannelID: "ch", Offset: i}
+	}
+	if err := repo.CreateModeChannels(context.Background(), mcs); err != nil {
+		t.Fatalf("CreateModeChannels: %v", err)
+	}
+	var count int64
+	if err := testDB.DB.Model(&models.ModeChannel{}).Where("mode_id = ?", "mode-big").Count(&count).Error; err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if count != n {
+		t.Errorf("mode_channels = %d, want %d", count, n)
+	}
+}
+
 // TestFixtureRepository_CreateModeChannels tests creating mode channels.
 func TestFixtureRepository_CreateModeChannels(t *testing.T) {
 	testDB, cleanup := setupTestDB(t)

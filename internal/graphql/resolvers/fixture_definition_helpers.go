@@ -13,6 +13,10 @@ import (
 	"github.com/bbernstein/lacylights-go/internal/graphql/generated"
 )
 
+// definitionInsertBatch bounds each INSERT of definition children in
+// updateFixtureDefinition, as the OFL and GDTF writers do.
+const definitionInsertBatch = 100
+
 // buildChannelDefinitions turns channel inputs into channel definitions of
 // definitionID with fresh IDs, and returns them with a channel name -> ID map.
 // FadeBehavior defaults to FADE (SNAP for discrete channels) and IsDiscrete
@@ -223,19 +227,21 @@ func (r *mutationResolver) updateFixtureDefinition(ctx context.Context, id strin
 		if res.RowsAffected == 0 {
 			return fmt.Errorf("fixture definition not found: %s", id)
 		}
-		// GORM rejects creating an empty slice.
+		// GORM rejects creating an empty slice. Batched like the OFL and
+		// GDTF writers, so many modes of many channels stay under SQLite's
+		// bound-variable limit.
 		if len(channels) > 0 {
-			if err := tx.Create(&channels).Error; err != nil {
+			if err := tx.CreateInBatches(&channels, definitionInsertBatch).Error; err != nil {
 				return err
 			}
 		}
 		if len(modes) > 0 {
-			if err := tx.Create(&modes).Error; err != nil {
+			if err := tx.CreateInBatches(&modes, definitionInsertBatch).Error; err != nil {
 				return err
 			}
 		}
 		if len(modeChannels) > 0 {
-			if err := tx.Create(&modeChannels).Error; err != nil {
+			if err := tx.CreateInBatches(&modeChannels, definitionInsertBatch).Error; err != nil {
 				return err
 			}
 		}

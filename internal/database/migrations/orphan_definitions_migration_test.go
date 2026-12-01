@@ -534,3 +534,63 @@ func TestRepairOrphans_RehydrateRefillsSurvivingModeWithoutChannels(t *testing.T
 		t.Fatalf("second run report = %+v, want zero", second)
 	}
 }
+
+// Two orphans share a manufacturer/model and nothing matches it. The first
+// gets a stub; the second must not be relinked to that stub (which would
+// discard its own surviving channels and mode), but get a stub of its own.
+func TestRepairOrphans_SameModelOrphansKeepOwnStubs(t *testing.T) {
+	db := openRepairTestDB(t)
+	seedProject(t, db, "p1")
+	// "gone-b" sorts after "gone-a", so gone-a is rehydrated first.
+	seedInstance(t, db, "fi-a", "p1", "gone-a", "Chauvet", "SlimPAR", "")
+	mustCreate(t, db, &models.ChannelDefinition{ID: "cb1", Name: "Red", Type: "RED", Offset: 0, DefinitionID: "gone-b"})
+	mustCreate(t, db, &models.ChannelDefinition{ID: "cb2", Name: "Green", Type: "GREEN", Offset: 1, DefinitionID: "gone-b"})
+	mustCreate(t, db, &models.FixtureMode{ID: "mb", Name: "2ch", ChannelCount: 2, DefinitionID: "gone-b"})
+	mustCreate(t, db, &models.ModeChannel{ID: "mcb1", ModeID: "mb", ChannelID: "cb1", Offset: 0})
+	mustCreate(t, db, &models.ModeChannel{ID: "mcb2", ModeID: "mb", ChannelID: "cb2", Offset: 1})
+	seedInstance(t, db, "fi-b", "p1", "gone-b", "Chauvet", "SlimPAR", "2ch")
+
+	rep := runRepair(t, db)
+	if rep.Rehydrated != 2 || rep.Relinked != 0 {
+		t.Fatalf("report = %+v, want Rehydrated=2 Relinked=0", rep)
+	}
+	if got := instanceDefID(t, db, "fi-a"); got != "gone-a" {
+		t.Errorf("fi-a definition_id = %q, want gone-a", got)
+	}
+	if got := instanceDefID(t, db, "fi-b"); got != "gone-b" {
+		t.Errorf("fi-b definition_id = %q, want gone-b (its own stub)", got)
+	}
+	if n := countRows(t, db, "channel_definitions", "definition_id = ?", "gone-b"); n != 2 {
+		t.Errorf("gone-b channels = %d, want 2 (surviving children kept)", n)
+	}
+	if n := countRows(t, db, "mode_channels", "mode_id = ?", "mb"); n != 2 {
+		t.Errorf("gone-b mode channels = %d, want 2", n)
+	}
+	if n := countRows(t, db, "fixture_definitions", "manufacturer = ? AND model LIKE ?", "Chauvet", "SlimPAR%"); n != 2 {
+		t.Errorf("stub definitions = %d, want 2", n)
+	}
+}
+
+// A stored precedence with an unknown or duplicate source is invalid, so the
+// default order (USER first) applies, exactly as FixtureSourcePrecedence
+// does for every other manufacturer/model lookup.
+func TestRepairOrphans_InvalidStoredPrecedenceUsesDefault(t *testing.T) {
+	for name, value := range map[string]string{
+		"unknown":   `["GDTF","BOGUS"]`,
+		"duplicate": `["GDTF","GDTF"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openRepairTestDB(t)
+			seedProject(t, db, "p1")
+			seedDef(t, db, "gdtf", "Chauvet", "SlimPAR", models.FixtureSourceGDTF, 0)
+			seedDef(t, db, "user", "Chauvet", "SlimPAR", models.FixtureSourceUser, 5)
+			mustCreate(t, db, &models.Setting{ID: "s1", Key: "fixture_source_precedence", Value: value})
+			seedInstance(t, db, "fi1", "p1", "gone", "Chauvet", "SlimPAR", "")
+
+			runRepair(t, db)
+			if got := instanceDefID(t, db, "fi1"); got != "user" {
+				t.Fatalf("definition_id = %q, want user (invalid %s falls back to the default order)", got, value)
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package resolvers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
@@ -429,5 +430,52 @@ func TestBuildModes_NilReuseMapAssignsFreshIDs(t *testing.T) {
 	sort.Ints(counts)
 	if counts[0] != 1 || counts[1] != 2 {
 		t.Errorf("channel counts = %v", counts)
+	}
+}
+
+// 18 modes of 512 channels give 9216 mode channels; one INSERT of them
+// would bind 36864 variables, over SQLite's 32766 limit. Create, replace and
+// remap must all write them in batches.
+func TestFixtureDefinition_ManyModeChannelsAreBatched(t *testing.T) {
+	_, resolver, cleanup := testSetup(t)
+	defer cleanup()
+	db := resolver.db
+	m := &mutationResolver{resolver}
+
+	const nChannels, nModes = 512, 18
+	names := make([]string, nChannels)
+	for i := range names {
+		names[i] = fmt.Sprintf("Ch%03d", i)
+	}
+	modes := make([]*generated.CreateModeInput, nModes)
+	for i := range modes {
+		modes[i] = modeInput(fmt.Sprintf("Mode%02d", i), names...)
+	}
+	const want = int64(nChannels * nModes)
+	countAll := func(defID string) int64 {
+		return countRows(t, db, `SELECT COUNT(*) FROM mode_channels mc JOIN fixture_modes fm ON fm.id = mc.mode_id WHERE fm.definition_id = ?`, defID)
+	}
+
+	def, err := m.CreateFixtureDefinition(context.Background(), defInput("Acme", "Huge", names, modeInputs(modes...)))
+	if err != nil {
+		t.Fatalf("CreateFixtureDefinition: %v", err)
+	}
+	if n := countAll(def.ID); n != want {
+		t.Fatalf("after create: mode channels = %d, want %d", n, want)
+	}
+
+	if _, err := m.UpdateFixtureDefinition(context.Background(), def.ID, defInput("Acme", "Huge", names, modeInputs(modes...))); err != nil {
+		t.Fatalf("UpdateFixtureDefinition (replace modes): %v", err)
+	}
+	if n := countAll(def.ID); n != want {
+		t.Fatalf("after replace: mode channels = %d, want %d", n, want)
+	}
+
+	if _, err := m.UpdateFixtureDefinition(context.Background(), def.ID,
+		defInput("Acme", "Huge", names, graphql.Omittable[[]*generated.CreateModeInput]{})); err != nil {
+		t.Fatalf("UpdateFixtureDefinition (modes omitted): %v", err)
+	}
+	if n := countAll(def.ID); n != want {
+		t.Fatalf("after remap: mode channels = %d, want %d", n, want)
 	}
 }

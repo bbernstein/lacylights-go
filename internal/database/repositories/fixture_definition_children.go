@@ -5,6 +5,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/bbernstein/lacylights-go/internal/database/migrations"
 	"github.com/bbernstein/lacylights-go/internal/database/models"
 )
 
@@ -15,28 +16,39 @@ import (
 //
 // Mode channels are removed when either their mode or their channel belongs
 // to the definition, so no mode channel is left pointing at a deleted row.
-// IDs are plucked first rather than using subqueries.
+// A mode of another definition that loses such a cross-definition mode
+// channel (legacy data) has its remaining mode channels renumbered to
+// 0..n-1 and its channel_count recomputed, so it never keeps a gap or a
+// stale count.
+//
+// The children are selected with subqueries rather than plucked ID lists,
+// so a definition with tens of thousands of channels never exceeds SQLite's
+// bound-variable limit.
 func DeleteDefinitionChildren(tx *gorm.DB, definitionID string) error {
-	var modeIDs []string
-	if err := tx.Model(&models.FixtureMode{}).Where("definition_id = ?", definitionID).Pluck("id", &modeIDs).Error; err != nil {
-		return fmt.Errorf("load modes: %w", err)
+	var foreignModeIDs []string
+	if err := tx.Raw(`SELECT DISTINCT mc.mode_id FROM mode_channels mc
+		JOIN fixture_modes m ON m.id = mc.mode_id
+		WHERE m.definition_id <> ?
+		  AND mc.channel_id IN (SELECT id FROM channel_definitions WHERE definition_id = ?)
+		ORDER BY mc.mode_id`, definitionID, definitionID).Scan(&foreignModeIDs).Error; err != nil {
+		return fmt.Errorf("load affected foreign modes: %w", err)
 	}
-	var channelIDs []string
-	if err := tx.Model(&models.ChannelDefinition{}).Where("definition_id = ?", definitionID).Pluck("id", &channelIDs).Error; err != nil {
-		return fmt.Errorf("load channels: %w", err)
-	}
-
-	if len(modeIDs) > 0 || len(channelIDs) > 0 {
-		// GORM renders an empty slice as IN (NULL), which matches nothing.
-		if err := tx.Where("mode_id IN ? OR channel_id IN ?", modeIDs, channelIDs).Delete(&models.ModeChannel{}).Error; err != nil {
-			return fmt.Errorf("delete mode channels: %w", err)
-		}
+	if err := tx.Exec(`DELETE FROM mode_channels
+		WHERE mode_id IN (SELECT id FROM fixture_modes WHERE definition_id = ?)
+		   OR channel_id IN (SELECT id FROM channel_definitions WHERE definition_id = ?)`,
+		definitionID, definitionID).Error; err != nil {
+		return fmt.Errorf("delete mode channels: %w", err)
 	}
 	if err := tx.Where("definition_id = ?", definitionID).Delete(&models.FixtureMode{}).Error; err != nil {
 		return fmt.Errorf("delete modes: %w", err)
 	}
 	if err := tx.Where("definition_id = ?", definitionID).Delete(&models.ChannelDefinition{}).Error; err != nil {
 		return fmt.Errorf("delete channels: %w", err)
+	}
+	for _, modeID := range foreignModeIDs {
+		if err := migrations.RenumberModeChannels(tx, modeID); err != nil {
+			return fmt.Errorf("renumber mode %s: %w", modeID, err)
+		}
 	}
 	return nil
 }
