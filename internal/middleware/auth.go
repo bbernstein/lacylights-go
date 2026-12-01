@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/99designs/gqlgen/graphql/handler/transport"
 	"github.com/bbernstein/lacylights-go/internal/auth"
 	"github.com/bbernstein/lacylights-go/internal/auth/session"
 	"github.com/bbernstein/lacylights-go/internal/database/models"
@@ -33,6 +34,10 @@ const (
 	ContextKeyDevicePermissions ContextKey = "lacylights:auth:devicePermissions"
 	// ContextKeyUserGroups is the context key for the user's group memberships.
 	ContextKeyUserGroups ContextKey = "lacylights:auth:userGroups"
+
+	// contextKeyRemoteAddr carries the request's RemoteAddr so a WebSocket
+	// connection_init can record the client's address on its device.
+	contextKeyRemoteAddr ContextKey = "lacylights:auth:remoteAddr"
 )
 
 // UserGroupMembership represents a user's or device's membership in a group.
@@ -70,6 +75,10 @@ func NewAuthMiddlewareWithDB(authService *auth.Service, db *gorm.DB) *AuthMiddle
 //   - When both are present, JWT provides user identity and device context is also set
 //   - If only device is approved, uses device identity as fallback
 //   - If no valid auth, passes through without context (resolvers check)
+//
+// It also runs on the HTTP upgrade request of a GraphQL WebSocket connection,
+// so a cookie or header sent with the upgrade authenticates the connection;
+// WebsocketInitFunc then layers the connection_init payload on top.
 func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// If auth is disabled, pass through without auth context
@@ -78,78 +87,142 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 			return
 		}
 
-		ctx := r.Context()
-		jwtAuthenticated := false
-
 		// Try JWT Bearer token authentication first (highest priority)
 		token := extractBearerToken(r)
 		if token == "" {
 			token = extractCookieToken(r)
 		}
 
-		if token != "" {
-			claims, err := m.authService.JWTService().ValidateAccessToken(token)
-			if err == nil {
-				// Verify the session still exists (not revoked)
-				dbSession, sessErr := m.authService.SessionManager().GetByID(ctx, claims.SessionID)
-				if sessErr == nil && dbSession != nil {
-					// Valid JWT session - set user context
-					sess := &session.CachedSession{
-						UserID:    claims.UserID,
-						Email:     claims.Email,
-						Role:      claims.Role,
-						SessionID: claims.SessionID,
-					}
-
-					ctx = context.WithValue(ctx, ContextKeySession, sess)
-					ctx = context.WithValue(ctx, ContextKeyUserID, claims.UserID)
-					ctx = context.WithValue(ctx, ContextKeyUserEmail, claims.Email)
-					ctx = context.WithValue(ctx, ContextKeyUserRole, claims.Role)
-
-					// Load user group memberships using accumulated ctx
-					// so previously attached context values are available.
-					userGroups := m.loadUserGroupMemberships(ctx, claims.UserID)
-					ctx = context.WithValue(ctx, ContextKeyUserGroups, userGroups)
-
-					jwtAuthenticated = true
-				}
-			}
-		}
-
-		// Check device fingerprint (adds device context alongside JWT, or as fallback)
-		if m.authService.IsDeviceAuthEnabled() && m.db != nil {
-			fingerprint := r.Header.Get("X-Device-Fingerprint")
-			if fingerprint != "" {
-				device, err := m.getDeviceByFingerprint(ctx, fingerprint)
-				if err == nil && device != nil && device.Status == models.DeviceStatusApproved {
-					// Always add device info to context (useful for device-aware features)
-					ctx = context.WithValue(ctx, ContextKeyDevice, device)
-					ctx = context.WithValue(ctx, ContextKeyDevicePermissions, device.Permissions)
-
-					// Update last seen timestamp asynchronously
-					go m.updateDeviceLastSeen(device.ID, r.RemoteAddr)
-
-					// If no JWT user, fall back to device identity
-					if !jwtAuthenticated {
-						role := mapDevicePermissionsToRole(device.Permissions)
-						ctx = context.WithValue(ctx, ContextKeyUserRole, role)
-
-						if device.DefaultUserID != nil {
-							ctx = context.WithValue(ctx, ContextKeyUserID, *device.DefaultUserID)
-						}
-
-						// Load device group memberships using accumulated ctx
-						// so previously attached context values are available.
-						deviceGroups := m.loadDeviceGroupMemberships(ctx, device.ID)
-						ctx = context.WithValue(ctx, ContextKeyUserGroups, deviceGroups)
-					}
-				}
-			}
-		}
+		// Remember the client address so a WebSocket connection_init on this
+		// (upgrade) request can record it as the device's last IP address.
+		ctx := context.WithValue(r.Context(), contextKeyRemoteAddr, r.RemoteAddr)
+		ctx = m.authenticateCredentials(ctx, token, r.Header.Get("X-Device-Fingerprint"), r.RemoteAddr)
 
 		// Continue with enriched context
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// WebsocketInitFunc returns a gqlgen WebsocketInitFunc that authenticates a
+// GraphQL WebSocket connection from its connection_init payload (the
+// "connectionParams" browser clients use in place of HTTP headers, which they
+// cannot set on a WebSocket upgrade). It never rejects a connection: like
+// Authenticate, a missing or invalid credential leaves the context
+// unauthenticated and the resolvers decide.
+func (m *AuthMiddleware) WebsocketInitFunc() transport.WebsocketInitFunc {
+	return func(ctx context.Context, payload transport.InitPayload) (context.Context, *transport.InitPayload, error) {
+		return m.AuthenticateConnectionParams(ctx, payload), nil, nil
+	}
+}
+
+// AuthenticateConnectionParams authenticates a WebSocket connection the same
+// way Authenticate authenticates an HTTP request, reading the credentials from
+// the connection_init payload instead of headers:
+//   - "Authorization" / "authorization": "Bearer <JWT>"
+//   - "X-Device-Fingerprint" / "x-device-fingerprint": the device fingerprint
+//
+// ctx is the upgrade request's context, which Authenticate has already
+// enriched from the upgrade's Authorization header, lacylights_token cookie and
+// X-Device-Fingerprint header. A valid payload token takes precedence over that
+// identity, as the Authorization header takes precedence over the cookie for
+// HTTP; an empty or invalid payload token leaves it in place. If auth is
+// disabled, ctx is returned unchanged.
+func (m *AuthMiddleware) AuthenticateConnectionParams(ctx context.Context, params map[string]any) context.Context {
+	if !m.authService.IsEnabled() {
+		return ctx
+	}
+
+	token := parseBearerToken(connectionParam(params, "Authorization"))
+	fingerprint := connectionParam(params, "X-Device-Fingerprint")
+	remoteAddr, _ := ctx.Value(contextKeyRemoteAddr).(string)
+
+	return m.authenticateCredentials(ctx, token, fingerprint, remoteAddr)
+}
+
+// connectionParam returns the string value of a connection_init payload key,
+// trying the canonical spelling first and then its lower-case form (clients
+// such as graphql-ws commonly send "authorization"). Missing or non-string
+// values yield "".
+func connectionParam(params map[string]any, name string) string {
+	for _, key := range []string{name, strings.ToLower(name)} {
+		if value, ok := params[key].(string); ok && value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// authenticateCredentials adds the identity proven by a JWT access token and/or
+// an approved device fingerprint to ctx. It is shared by the HTTP middleware
+// and the WebSocket connection_init handler so both authenticate identically:
+//   - a valid, unrevoked JWT sets the session, user, role and user groups;
+//   - an approved device always sets the device and its permissions, and, when
+//     no JWT user is present, also supplies the role, default user and device
+//     groups as a fallback identity.
+//
+// A session already in ctx (a WebSocket upgrade authenticated by Authenticate)
+// counts as a JWT user, so a device fingerprint never replaces it.
+func (m *AuthMiddleware) authenticateCredentials(ctx context.Context, token, fingerprint, remoteAddr string) context.Context {
+	jwtAuthenticated := GetSessionFromContext(ctx) != nil
+
+	if token != "" {
+		claims, err := m.authService.JWTService().ValidateAccessToken(token)
+		if err == nil {
+			// Verify the session still exists (not revoked)
+			dbSession, sessErr := m.authService.SessionManager().GetByID(ctx, claims.SessionID)
+			if sessErr == nil && dbSession != nil {
+				// Valid JWT session - set user context
+				sess := &session.CachedSession{
+					UserID:    claims.UserID,
+					Email:     claims.Email,
+					Role:      claims.Role,
+					SessionID: claims.SessionID,
+				}
+
+				ctx = context.WithValue(ctx, ContextKeySession, sess)
+				ctx = context.WithValue(ctx, ContextKeyUserID, claims.UserID)
+				ctx = context.WithValue(ctx, ContextKeyUserEmail, claims.Email)
+				ctx = context.WithValue(ctx, ContextKeyUserRole, claims.Role)
+
+				// Load user group memberships using accumulated ctx
+				// so previously attached context values are available.
+				userGroups := m.loadUserGroupMemberships(ctx, claims.UserID)
+				ctx = context.WithValue(ctx, ContextKeyUserGroups, userGroups)
+
+				jwtAuthenticated = true
+			}
+		}
+	}
+
+	// Check device fingerprint (adds device context alongside JWT, or as fallback)
+	if m.authService.IsDeviceAuthEnabled() && m.db != nil && fingerprint != "" {
+		device, err := m.getDeviceByFingerprint(ctx, fingerprint)
+		if err == nil && device != nil && device.Status == models.DeviceStatusApproved {
+			// Always add device info to context (useful for device-aware features)
+			ctx = context.WithValue(ctx, ContextKeyDevice, device)
+			ctx = context.WithValue(ctx, ContextKeyDevicePermissions, device.Permissions)
+
+			// Update last seen timestamp asynchronously
+			go m.updateDeviceLastSeen(device.ID, remoteAddr)
+
+			// If no JWT user, fall back to device identity
+			if !jwtAuthenticated {
+				role := mapDevicePermissionsToRole(device.Permissions)
+				ctx = context.WithValue(ctx, ContextKeyUserRole, role)
+
+				if device.DefaultUserID != nil {
+					ctx = context.WithValue(ctx, ContextKeyUserID, *device.DefaultUserID)
+				}
+
+				// Load device group memberships using accumulated ctx
+				// so previously attached context values are available.
+				deviceGroups := m.loadDeviceGroupMemberships(ctx, device.ID)
+				ctx = context.WithValue(ctx, ContextKeyUserGroups, deviceGroups)
+			}
+		}
+	}
+
+	return ctx
 }
 
 // getDeviceByFingerprint retrieves a device by its fingerprint.
@@ -174,11 +247,13 @@ func (m *AuthMiddleware) updateDeviceLastSeen(deviceID string, ipAddress string)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	now := time.Now()
-	result := m.db.WithContext(ctx).Model(&models.Device{}).Where("id = ?", deviceID).Updates(map[string]any{
-		"last_seen_at":    now,
-		"last_ip_address": ipAddress,
-	})
+	updates := map[string]any{"last_seen_at": time.Now()}
+	// An empty address (a WebSocket connection_init without a recorded upgrade
+	// address) keeps the last known IP rather than blanking it.
+	if ipAddress != "" {
+		updates["last_ip_address"] = ipAddress
+	}
+	result := m.db.WithContext(ctx).Model(&models.Device{}).Where("id = ?", deviceID).Updates(updates)
 	if result.Error != nil {
 		log.Printf("Warning: failed to update device last seen for device %s: %v", deviceID, result.Error)
 	}
@@ -260,13 +335,19 @@ func extractBearerToken(r *http.Request) string {
 		return ""
 	}
 
+	return parseBearerToken(authHeader)
+}
+
+// parseBearerToken returns the token of a "Bearer <token>" value, or "" when
+// the value does not use the Bearer scheme.
+func parseBearerToken(value string) string {
 	// Check for "Bearer " prefix
 	const prefix = "Bearer "
-	if !strings.HasPrefix(authHeader, prefix) {
+	if !strings.HasPrefix(value, prefix) {
 		return ""
 	}
 
-	return strings.TrimPrefix(authHeader, prefix)
+	return strings.TrimPrefix(value, prefix)
 }
 
 // extractCookieToken extracts the token from the auth cookie.
