@@ -2,6 +2,7 @@
 package testsupport
 
 import (
+	"fmt"
 	"testing"
 
 	"gorm.io/gorm"
@@ -33,4 +34,32 @@ func OpenMemoryDB(t testing.TB, dialector gorm.Dialector, cfg *gorm.Config) *gor
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	return db
+}
+
+// OpenMemoryDBWithFK is OpenMemoryDB with SQLite foreign key enforcement
+// turned on. The schema is whatever the test creates (normally plain GORM
+// AutoMigrate, whose foreign keys have no ON DELETE action), so a missing
+// application-level child delete still fails the test.
+func OpenMemoryDBWithFK(t testing.TB, dialector gorm.Dialector, cfg *gorm.Config) *gorm.DB {
+	t.Helper()
+	db := OpenMemoryDB(t, dialector, cfg)
+	if err := enableForeignKeys(db); err != nil {
+		t.Fatalf("failed to enable foreign keys: %v", err)
+		return nil
+	}
+	return db
+}
+
+// enableForeignKeys turns on foreign key enforcement and reads it back. The
+// pragma is silently a no-op inside a transaction, so the read-back is what
+// proves it took effect.
+func enableForeignKeys(db *gorm.DB) error {
+	if err := db.Exec("PRAGMA foreign_keys = ON").Error; err != nil {
+		return fmt.Errorf("PRAGMA foreign_keys = ON: %w", err)
+	}
+	var v int
+	if err := db.Raw("PRAGMA foreign_keys").Scan(&v).Error; err != nil || v != 1 {
+		return fmt.Errorf("PRAGMA foreign_keys = %d after enabling (read error: %v)", v, err)
+	}
+	return nil
 }

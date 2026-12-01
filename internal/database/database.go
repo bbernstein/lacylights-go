@@ -23,6 +23,10 @@ type Config struct {
 	MaxIdleConn int
 	MaxOpenConn int
 	Debug       bool
+	// ForeignKeys turns on SQLite foreign key enforcement for every pooled
+	// connection. The zero value leaves it OFF, which schema migrations and
+	// table rebuilds need (see connectionDSN).
+	ForeignKeys bool
 }
 
 // Connect establishes a connection to the database.
@@ -56,7 +60,7 @@ func Connect(cfg Config) (*gorm.DB, error) {
 		},
 	)
 
-	dsn := buildDSN(dbPath)
+	dsn := connectionDSN(dbPath, cfg.ForeignKeys)
 
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		Logger:                 gormLogger,
@@ -106,7 +110,8 @@ func Close() error {
 // WAL journal mode with synchronous FULL is the user's choice (2026-11-30):
 // concurrent readers during writes, with every commit durable on power loss.
 // busy_timeout(5000) waits up to 5s on a locked database instead of failing.
-// Foreign key enforcement is intentionally NOT enabled here (FK2).
+// Foreign key enforcement and the transaction lock mode are NOT set here;
+// Connect adds them through connectionDSN.
 //
 // A DATABASE_URL that already has query params (for example
 // `file:./x.db?cache=shared`) keeps them: the pragmas are appended with `&`
@@ -117,4 +122,38 @@ func buildDSN(dbPath string) string {
 		sep = "&"
 	}
 	return dbPath + sep + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+}
+
+// connectionDSN returns the DSN Connect opens: buildDSN's pragmas plus
+// `_txlock=immediate` and, when foreignKeys is true,
+// `_pragma=foreign_keys(1)`.
+//
+// `_txlock=immediate` makes every read-write transaction start with
+// BEGIN IMMEDIATE, taking the write lock up front (go#136). With the default
+// deferred BEGIN, a WAL transaction that reads before it writes holds a read
+// snapshot; if another connection commits in between, the transaction's first
+// write fails with SQLITE_BUSY (BUSY_SNAPSHOT), which busy_timeout cannot
+// retry. With IMMEDIATE the other writer waits on busy_timeout instead.
+// Transactions opened with sql.TxOptions{ReadOnly: true} still use a plain
+// deferred BEGIN.
+//
+// Foreign keys stay off by default: table rebuilds and DROP TABLE during
+// schema migration must run with them off, because with them on DROP TABLE
+// runs an implicit DELETE that fires ON DELETE actions.
+func connectionDSN(dbPath string, foreignKeys bool) string {
+	dsn := buildDSN(dbPath) + "&_txlock=immediate"
+	if foreignKeys {
+		dsn += "&_pragma=foreign_keys(1)"
+	}
+	return dsn
+}
+
+// PathFromURL returns the database file path in a DATABASE_URL: it strips a
+// leading `file:` and everything from the first `?`.
+func PathFromURL(url string) string {
+	path := strings.TrimPrefix(url, "file:")
+	if i := strings.Index(path, "?"); i >= 0 {
+		path = path[:i]
+	}
+	return path
 }

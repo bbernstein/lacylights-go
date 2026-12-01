@@ -5,6 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 )
 
 func TestConnect_InMemory(t *testing.T) {
@@ -264,5 +268,173 @@ func TestConnect_FileDB_AppliesPragmas(t *testing.T) {
 	}
 	if foreignKeys != 0 {
 		t.Errorf("foreign_keys = %d, want 0 (FK enforcement is not enabled in FK1)", foreignKeys)
+	}
+}
+
+func TestConnectionDSN_ForeignKeysOff(t *testing.T) {
+	got := connectionDSN("/d/x.db", false)
+	want := buildDSN("/d/x.db") + "&_txlock=immediate"
+	if got != want {
+		t.Fatalf("connectionDSN(false) = %q, want %q", got, want)
+	}
+}
+
+func TestConnectionDSN_ForeignKeysOn(t *testing.T) {
+	got := connectionDSN("/d/x.db", true)
+	want := buildDSN("/d/x.db") + "&_txlock=immediate&_pragma=foreign_keys(1)"
+	if got != want {
+		t.Fatalf("connectionDSN(true) = %q, want %q", got, want)
+	}
+	withQuery := connectionDSN("./x.db?cache=shared", true)
+	if strings.Count(withQuery, "?") != 1 {
+		t.Errorf("DSN must have exactly one '?': %s", withQuery)
+	}
+}
+
+// insertOrphanChild creates a parent/child pair of tables with a declared
+// foreign key and inserts a child row whose parent does not exist.
+func insertOrphanChild(t *testing.T, db *gorm.DB) error {
+	t.Helper()
+	if err := db.Exec("CREATE TABLE p (id TEXT PRIMARY KEY)").Error; err != nil {
+		t.Fatalf("create p: %v", err)
+	}
+	if err := db.Exec("CREATE TABLE c (id TEXT PRIMARY KEY, p_id TEXT REFERENCES p(id))").Error; err != nil {
+		t.Fatalf("create c: %v", err)
+	}
+	return db.Exec("INSERT INTO c VALUES('c1','missing')").Error
+}
+
+func foreignKeysPragma(t *testing.T, db *gorm.DB) int {
+	t.Helper()
+	var v int
+	if err := db.Raw("PRAGMA foreign_keys").Scan(&v).Error; err != nil {
+		t.Fatalf("PRAGMA foreign_keys failed: %v", err)
+	}
+	return v
+}
+
+func TestConnect_ForeignKeysEnabled_PragmaIsOn(t *testing.T) {
+	DB = nil
+	path := filepath.Join(t.TempDir(), "fk-on.db")
+	db, err := Connect(Config{URL: "file:" + path, MaxIdleConn: 1, MaxOpenConn: 1, ForeignKeys: true})
+	if err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	t.Cleanup(func() { _ = Close() })
+
+	if v := foreignKeysPragma(t, db); v != 1 {
+		t.Fatalf("foreign_keys = %d, want 1", v)
+	}
+	err = insertOrphanChild(t, db)
+	if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
+		t.Fatalf("orphan insert error = %v, want FOREIGN KEY constraint failed", err)
+	}
+}
+
+func TestConnect_ForeignKeysDefaultOff(t *testing.T) {
+	DB = nil
+	path := filepath.Join(t.TempDir(), "fk-off.db")
+	db, err := Connect(Config{URL: "file:" + path, MaxIdleConn: 1, MaxOpenConn: 1})
+	if err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	t.Cleanup(func() { _ = Close() })
+
+	if v := foreignKeysPragma(t, db); v != 0 {
+		t.Fatalf("foreign_keys = %d, want 0", v)
+	}
+	if err := insertOrphanChild(t, db); err != nil {
+		t.Fatalf("orphan insert with FKs off failed: %v", err)
+	}
+}
+
+// TestConnect_TxLockImmediate_NoBusySnapshot reproduces go#136. In WAL mode a
+// deferred transaction that reads first holds a read snapshot; if another
+// connection commits a write before the transaction's own first write, that
+// write fails with SQLITE_BUSY (BUSY_SNAPSHOT) and busy_timeout cannot help.
+// With _txlock=immediate the transaction takes the write lock at BEGIN, so the
+// other writer waits (busy_timeout) instead, and both writes succeed.
+func TestConnect_TxLockImmediate_NoBusySnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "txlock.db")
+	open := func() *gorm.DB {
+		db, err := gorm.Open(sqlite.Open(connectionDSN(path, false)), &gorm.Config{})
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		sqlDB, err := db.DB()
+		if err != nil {
+			t.Fatalf("sql.DB: %v", err)
+		}
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		return db
+	}
+	a := open()
+	b := open()
+	if err := a.Exec("CREATE TABLE t (x INTEGER)").Error; err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+
+	txA := a.Begin()
+	if txA.Error != nil {
+		t.Fatalf("begin: %v", txA.Error)
+	}
+	committed := false
+	t.Cleanup(func() {
+		if !committed {
+			txA.Rollback()
+		}
+	})
+	var n int64
+	// Scan is required: Raw alone never runs the query, so the deferred
+	// transaction would never take its read snapshot.
+	if err := txA.Raw("SELECT COUNT(*) FROM t").Scan(&n).Error; err != nil {
+		t.Fatalf("txA read: %v", err)
+	}
+
+	bDone := make(chan error, 1)
+	go func() { bDone <- b.Exec("INSERT INTO t VALUES (1)").Error }()
+
+	select {
+	case err := <-bDone:
+		t.Fatalf("B's insert finished while txA was open (err=%v); want it blocked by txA's immediate lock", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	if err := txA.Exec("INSERT INTO t VALUES (2)").Error; err != nil {
+		t.Fatalf("txA insert: %v", err)
+	}
+	if err := txA.Commit().Error; err != nil {
+		t.Fatalf("txA commit: %v", err)
+	}
+	committed = true
+
+	select {
+	case err := <-bDone:
+		if err != nil {
+			t.Fatalf("B insert: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("B's insert did not finish after txA committed")
+	}
+
+	if err := a.Raw("SELECT COUNT(*) FROM t").Scan(&n).Error; err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("COUNT(*) = %d, want 2", n)
+	}
+}
+
+func TestPathFromURL(t *testing.T) {
+	cases := map[string]string{
+		"file:./lacylights.db":    "./lacylights.db",
+		"file:/a/b.db?_pragma=x":  "/a/b.db",
+		"/data/x.db?cache=shared": "/data/x.db",
+		":memory:":                ":memory:",
+	}
+	for in, want := range cases {
+		if got := PathFromURL(in); got != want {
+			t.Errorf("PathFromURL(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
