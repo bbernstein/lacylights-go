@@ -1,12 +1,17 @@
 package resolvers
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/99designs/gqlgen/client"
+	"github.com/lucsky/cuid"
 	"gorm.io/gorm"
 
+	"github.com/bbernstein/lacylights-go/internal/auth"
+	"github.com/bbernstein/lacylights-go/internal/auth/session"
 	"github.com/bbernstein/lacylights-go/internal/database/models"
 	"github.com/bbernstein/lacylights-go/internal/testsupport"
 )
@@ -453,4 +458,397 @@ func TestBulkDeleteLooks_SkipsInUseLooksWithoutEmptyingThem(t *testing.T) {
 		t.Errorf("look B fixture values: got %d, want 0", n)
 	}
 	assertNoOrphanRows(t, resolver.db)
+}
+
+// deleteUserScenario holds the IDs seeded by seedDeleteUserScenario.
+type deleteUserScenario struct {
+	userID, otherUserID                    string
+	personalGroupID, sharedGroupID         string
+	projectID, deviceID                    string
+	otherSessionID, otherMemberID          string
+	otherInvitationID, otherPreviewID      string
+	otherProjectUserID, uninvolvedDeviceID string
+	personalGroupName, sharedGroupName     string
+}
+
+// seedDeleteUserScenario creates user U (u@x.test) with a credential, oauth
+// link, session, verification token, personal group G (owner U, U member),
+// shared group H (owner U, U member), an invitation into H sent by U, a
+// device whose default user and approver are U, project P in G, and U's
+// project_users / preview_sessions rows. Another user V gets a session, H
+// membership, an invitation into H, a project_users row and a preview
+// session; a third device references V only. Rows owned by V must survive.
+func seedDeleteUserScenario(t *testing.T, resolver *Resolver) deleteUserScenario {
+	t.Helper()
+	db := resolver.db
+	s := deleteUserScenario{
+		personalGroupName: "u@x.test's Group",
+		sharedGroupName:   "Shared H",
+	}
+	u := createTestUser(t, resolver, "u@x.test")
+	v := createTestUser(t, resolver, "v@x.test")
+	s.userID, s.otherUserID = u.ID, v.ID
+
+	g := &models.UserGroup{ID: cuid.New(), Name: s.personalGroupName, IsPersonal: true, OwnerID: &u.ID}
+	h := &models.UserGroup{ID: cuid.New(), Name: s.sharedGroupName, OwnerID: &u.ID}
+	mustCreate := func(v any) {
+		t.Helper()
+		if err := db.Create(v).Error; err != nil {
+			t.Fatalf("create %T: %v", v, err)
+		}
+	}
+	mustCreate(g)
+	mustCreate(h)
+	s.personalGroupID, s.sharedGroupID = g.ID, h.ID
+
+	addTestGroupMember(t, resolver, u.ID, g.ID, models.GroupRoleGroupAdmin)
+	addTestGroupMember(t, resolver, u.ID, h.ID, models.GroupRoleGroupAdmin)
+	s.otherMemberID = addTestGroupMember(t, resolver, v.ID, h.ID, models.GroupRoleMember).ID
+
+	future := time.Now().Add(time.Hour)
+	mustCreate(&models.UserCredential{ID: cuid.New(), UserID: u.ID, PasswordHash: "x", PasswordUpdatedAt: time.Now()})
+	mustCreate(&models.UserOAuth{ID: cuid.New(), UserID: u.ID, Provider: "google", ProviderUserID: "g-1"})
+	mustCreate(&models.Session{ID: cuid.New(), UserID: u.ID, TokenHash: "u-token", ExpiresAt: future, LastActivityAt: time.Now()})
+	mustCreate(&models.VerificationToken{ID: cuid.New(), UserID: &u.ID, TokenHash: "vt", TokenType: "EMAIL_VERIFY", ExpiresAt: future})
+	mustCreate(&models.GroupInvitation{ID: cuid.New(), GroupID: h.ID, Email: "new@x.test", InvitedByID: u.ID, ExpiresAt: future})
+
+	otherSession := &models.Session{ID: cuid.New(), UserID: v.ID, TokenHash: "v-token", ExpiresAt: future, LastActivityAt: time.Now()}
+	mustCreate(otherSession)
+	s.otherSessionID = otherSession.ID
+	otherInv := &models.GroupInvitation{ID: cuid.New(), GroupID: h.ID, Email: "other@x.test", InvitedByID: v.ID, ExpiresAt: future}
+	mustCreate(otherInv)
+	s.otherInvitationID = otherInv.ID
+
+	device := &models.Device{ID: cuid.New(), Name: "iPad", Fingerprint: "fp-u", DefaultUserID: &u.ID, ApprovedByID: &u.ID}
+	mustCreate(device)
+	s.deviceID = device.ID
+	otherDevice := &models.Device{ID: cuid.New(), Name: "Mac", Fingerprint: "fp-v", DefaultUserID: &v.ID, ApprovedByID: &v.ID}
+	mustCreate(otherDevice)
+	s.uninvolvedDeviceID = otherDevice.ID
+
+	project := &models.Project{ID: cuid.New(), Name: "P", GroupID: &g.ID}
+	mustCreate(project)
+	s.projectID = project.ID
+	mustCreate(&models.ProjectUser{ID: cuid.New(), UserID: u.ID, ProjectID: project.ID})
+	mustCreate(&models.PreviewSession{ID: cuid.New(), UserID: u.ID, ProjectID: project.ID})
+	otherPU := &models.ProjectUser{ID: cuid.New(), UserID: v.ID, ProjectID: project.ID}
+	mustCreate(otherPU)
+	s.otherProjectUserID = otherPU.ID
+	otherPreview := &models.PreviewSession{ID: cuid.New(), UserID: v.ID, ProjectID: project.ID}
+	mustCreate(otherPreview)
+	s.otherPreviewID = otherPreview.ID
+	return s
+}
+
+// userOwnedTables lists every table whose rows are removed with the user
+// they reference through user_id.
+var userOwnedTables = []string{
+	"sessions", "user_credentials", "user_oauth", "verification_tokens",
+	"user_group_members", "project_users", "preview_sessions",
+}
+
+// assertDeleteUserScenarioUntouched fails unless every seeded row of the
+// scenario is still exactly as seeded.
+func assertDeleteUserScenarioUntouched(t *testing.T, db *gorm.DB, s deleteUserScenario) {
+	t.Helper()
+	if n := countRows(t, db, "users", "id = ?", s.userID); n != 1 {
+		t.Errorf("user U: got %d rows, want 1", n)
+	}
+	for _, table := range userOwnedTables {
+		if n := countRows(t, db, table, "user_id = ?", s.userID); n == 0 {
+			t.Errorf("%s rows for U: got 0, want them kept", table)
+		}
+	}
+	if n := countRows(t, db, "group_invitations", "invited_by_id = ?", s.userID); n != 1 {
+		t.Errorf("invitations sent by U: got %d, want 1", n)
+	}
+	if n := countRows(t, db, "user_groups", "id = ? AND owner_id = ? AND name = ?", s.personalGroupID, s.userID, s.personalGroupName); n != 1 {
+		t.Errorf("personal group changed: got %d matching rows, want 1", n)
+	}
+	if n := countRows(t, db, "user_groups", "id = ? AND owner_id = ?", s.sharedGroupID, s.userID); n != 1 {
+		t.Errorf("shared group owner changed: got %d matching rows, want 1", n)
+	}
+	if n := countRows(t, db, "devices", "id = ? AND default_user_id = ? AND approved_by = ?", s.deviceID, s.userID, s.userID); n != 1 {
+		t.Errorf("device references changed: got %d matching rows, want 1", n)
+	}
+}
+
+func TestDeleteUser_KeepsPersonalGroupAndProjects_NullsReferences(t *testing.T) {
+	_, resolver, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+	db := resolver.db
+	s := seedDeleteUserScenario(t, resolver)
+
+	ok, err := resolver.deleteUser(context.Background(), s.userID)
+	if err != nil {
+		t.Fatalf("deleteUser: %v", err)
+	}
+	if !ok {
+		t.Fatalf("deleteUser returned false, want true")
+	}
+
+	if n := countRows(t, db, "users", "id = ?", s.userID); n != 0 {
+		t.Errorf("user U: got %d rows, want 0", n)
+	}
+	wantName := s.personalGroupName + " (deleted user " + s.userID + ")"
+	if n := countRows(t, db, "user_groups", "id = ? AND owner_id IS NULL AND name = ?", s.personalGroupID, wantName); n != 1 {
+		var g models.UserGroup
+		_ = db.First(&g, "id = ?", s.personalGroupID).Error
+		t.Errorf("personal group: want owner NULL and name %q; got owner %q name %q", wantName, derefString(g.OwnerID), g.Name)
+	}
+	if n := countRows(t, db, "user_groups", "id = ? AND owner_id IS NULL AND name = ?", s.sharedGroupID, s.sharedGroupName); n != 1 {
+		t.Errorf("shared group: want owner NULL and name unchanged; got %d matching rows", n)
+	}
+	if n := countRows(t, db, "projects", "id = ? AND group_id = ?", s.projectID, s.personalGroupID); n != 1 {
+		t.Errorf("project P in personal group: got %d rows, want 1", n)
+	}
+	for _, table := range userOwnedTables {
+		if n := countRows(t, db, table, "user_id = ?", s.userID); n != 0 {
+			t.Errorf("%s rows for deleted user: got %d, want 0", table, n)
+		}
+	}
+	if n := countRows(t, db, "group_invitations", "invited_by_id = ?", s.userID); n != 0 {
+		t.Errorf("invitations sent by deleted user: got %d, want 0", n)
+	}
+	if n := countRows(t, db, "devices", "id = ? AND default_user_id IS NULL AND approved_by IS NULL", s.deviceID); n != 1 {
+		var d models.Device
+		_ = db.First(&d, "id = ?", s.deviceID).Error
+		t.Errorf("device: want it kept with both user refs NULL; got default_user_id %q approved_by %q", derefString(d.DefaultUserID), derefString(d.ApprovedByID))
+	}
+
+	// V's rows are untouched.
+	survivors := []struct{ table, id string }{
+		{"users", s.otherUserID},
+		{"sessions", s.otherSessionID},
+		{"user_group_members", s.otherMemberID},
+		{"group_invitations", s.otherInvitationID},
+		{"project_users", s.otherProjectUserID},
+		{"preview_sessions", s.otherPreviewID},
+	}
+	for _, sv := range survivors {
+		if n := countRows(t, db, sv.table, "id = ?", sv.id); n != 1 {
+			t.Errorf("other user's %s row %s: got %d, want 1", sv.table, sv.id, n)
+		}
+	}
+	if n := countRows(t, db, "devices", "id = ? AND default_user_id = ? AND approved_by = ?", s.uninvolvedDeviceID, s.otherUserID, s.otherUserID); n != 1 {
+		t.Errorf("other user's device references changed: got %d matching rows, want 1", n)
+	}
+}
+
+func TestDeleteUser_PersonalGroupNameFreedForReRegistration(t *testing.T) {
+	_, resolver, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+	s := seedDeleteUserScenario(t, resolver)
+
+	if _, err := resolver.deleteUser(context.Background(), s.userID); err != nil {
+		t.Fatalf("deleteUser: %v", err)
+	}
+	if err := resolver.db.Create(&models.UserGroup{ID: cuid.New(), Name: s.personalGroupName, IsPersonal: true}).Error; err != nil {
+		t.Fatalf("re-creating personal group %q after deleting its user: %v", s.personalGroupName, err)
+	}
+}
+
+func TestDeleteUser_NotFound_ReturnsFalse(t *testing.T) {
+	_, resolver, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+
+	// A personal group whose owner row is already gone: deleting the
+	// missing user must report false and change nothing.
+	ghost := "no-such-user"
+	group := &models.UserGroup{ID: cuid.New(), Name: "ghost's Group", IsPersonal: true, OwnerID: &ghost}
+	if err := resolver.db.Create(group).Error; err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+
+	ok, err := resolver.deleteUser(context.Background(), ghost)
+	if err != nil {
+		t.Fatalf("deleteUser: %v", err)
+	}
+	if ok {
+		t.Errorf("deleteUser of a missing user returned true, want false")
+	}
+	if n := countRows(t, resolver.db, "user_groups", "id = ? AND owner_id = ? AND name = ?", group.ID, ghost, "ghost's Group"); n != 1 {
+		t.Errorf("group of a missing user changed: got %d matching rows, want 1", n)
+	}
+}
+
+// enableDeletePolicyAuth attaches an enabled auth service to the resolver.
+func enableDeletePolicyAuth(t *testing.T, resolver *Resolver) *auth.Service {
+	t.Helper()
+	svc, err := auth.NewService(auth.Config{
+		DB:                   resolver.db,
+		JWTSecret:            "test-secret-key-at-least-32-bytes",
+		JWTIssuer:            "test",
+		JWTAccessTokenTTL:    15 * time.Minute,
+		JWTRefreshTokenTTL:   7 * 24 * time.Hour,
+		SessionDurationHours: 168,
+		CacheMaxSize:         1000,
+		CacheTTL:             5 * time.Minute,
+		PasswordMinLength:    8,
+		Enabled:              true,
+	})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	resolver.SetAuthService(svc)
+	return svc
+}
+
+func TestDeleteUser_AuthOn_AdminDeletesAndLogsOutAll(t *testing.T) {
+	_, resolver, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+	svc := enableDeletePolicyAuth(t, resolver)
+	s := seedDeleteUserScenario(t, resolver)
+
+	// A session created through the manager is cached; only LogoutAll
+	// evicts it, so a stale cache hit would keep the deleted user signed in.
+	info, err := svc.SessionManager().Create(context.Background(), session.CreateSessionInput{
+		UserID: s.userID, Email: "u@x.test", Role: "USER", ExpiresAt: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	ok, err := resolver.deleteUser(createAdminContext(), s.userID)
+	if err != nil {
+		t.Fatalf("deleteUser: %v", err)
+	}
+	if !ok {
+		t.Fatalf("deleteUser returned false, want true")
+	}
+	if n := countRows(t, resolver.db, "sessions", "user_id = ?", s.userID); n != 0 {
+		t.Errorf("sessions for deleted user: got %d, want 0", n)
+	}
+	cached, err := svc.SessionManager().GetByTokenHash(context.Background(), info.TokenHash)
+	if err != nil {
+		t.Fatalf("GetByTokenHash: %v", err)
+	}
+	if cached != nil {
+		t.Errorf("deleted user's session still resolves from the cache: %+v", cached)
+	}
+}
+
+func TestDeleteUser_AuthOn_NonAdminRejectedNothingChanged(t *testing.T) {
+	_, resolver, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+	enableDeletePolicyAuth(t, resolver)
+	s := seedDeleteUserScenario(t, resolver)
+
+	ok, err := resolver.deleteUser(createUserContext(s.otherUserID, "v@x.test"), s.userID)
+	if err == nil {
+		t.Fatalf("deleteUser by non-admin: want error, got ok=%v", ok)
+	}
+	assertDeleteUserScenarioUntouched(t, resolver.db, s)
+}
+
+func TestDeleteUserGroup_OwnsProjects_Blocked(t *testing.T) {
+	_, resolver, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+	db := resolver.db
+	group := createTestGroup(t, resolver, "Owner G")
+	user := createTestUser(t, resolver, "m@x.test")
+	member := addTestGroupMember(t, resolver, user.ID, group.ID, models.GroupRoleMember)
+	inv := &models.GroupInvitation{ID: cuid.New(), GroupID: group.ID, Email: "i@x.test", InvitedByID: user.ID, ExpiresAt: time.Now().Add(time.Hour)}
+	deletedAt := time.Now()
+	for _, v := range []any{
+		inv,
+		&models.Project{ID: cuid.New(), Name: "live", GroupID: &group.ID},
+		&models.Project{ID: cuid.New(), Name: "trashed", GroupID: &group.ID, DeletedAt: &deletedAt},
+	} {
+		if err := db.Create(v).Error; err != nil {
+			t.Fatalf("create %T: %v", v, err)
+		}
+	}
+
+	ok, err := resolver.deleteUserGroup(context.Background(), group.ID)
+	if err == nil {
+		t.Fatalf("deleteUserGroup: want error, got ok=%v", ok)
+	}
+	if err.Error() != "group still owns 2 project(s)" {
+		t.Errorf("error = %q, want %q", err.Error(), "group still owns 2 project(s)")
+	}
+	if ok {
+		t.Errorf("deleteUserGroup returned true on a blocked delete")
+	}
+	if n := countRows(t, db, "user_groups", "id = ?", group.ID); n != 1 {
+		t.Errorf("group: got %d rows, want 1", n)
+	}
+	if n := countRows(t, db, "user_group_members", "id = ?", member.ID); n != 1 {
+		t.Errorf("member: got %d rows, want 1", n)
+	}
+	if n := countRows(t, db, "group_invitations", "id = ?", inv.ID); n != 1 {
+		t.Errorf("invitation: got %d rows, want 1", n)
+	}
+	if n := countRows(t, db, "projects", "group_id = ?", group.ID); n != 2 {
+		t.Errorf("projects: got %d rows, want 2", n)
+	}
+}
+
+func TestDeleteUserGroup_NoProjects_RemovesMembersDeviceMembersInvitations(t *testing.T) {
+	_, resolver, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+	db := resolver.db
+	group := createTestGroup(t, resolver, "Empty G")
+	other := createTestGroup(t, resolver, "Other G")
+	user := createTestUser(t, resolver, "m@x.test")
+	addTestGroupMember(t, resolver, user.ID, group.ID, models.GroupRoleMember)
+	otherMember := addTestGroupMember(t, resolver, user.ID, other.ID, models.GroupRoleMember)
+	device := &models.Device{ID: cuid.New(), Name: "iPad", Fingerprint: "fp-g"}
+	otherDGM := &models.DeviceGroupMember{ID: cuid.New(), DeviceID: device.ID, GroupID: other.ID}
+	otherInv := &models.GroupInvitation{ID: cuid.New(), GroupID: other.ID, Email: "o@x.test", InvitedByID: user.ID, ExpiresAt: time.Now().Add(time.Hour)}
+	for _, v := range []any{
+		device,
+		&models.DeviceGroupMember{ID: cuid.New(), DeviceID: device.ID, GroupID: group.ID},
+		otherDGM,
+		&models.GroupInvitation{ID: cuid.New(), GroupID: group.ID, Email: "i@x.test", InvitedByID: user.ID, ExpiresAt: time.Now().Add(time.Hour)},
+		otherInv,
+	} {
+		if err := db.Create(v).Error; err != nil {
+			t.Fatalf("create %T: %v", v, err)
+		}
+	}
+
+	ok, err := resolver.deleteUserGroup(context.Background(), group.ID)
+	if err != nil {
+		t.Fatalf("deleteUserGroup: %v", err)
+	}
+	if !ok {
+		t.Fatalf("deleteUserGroup returned false, want true")
+	}
+	if n := countRows(t, db, "user_groups", "id = ?", group.ID); n != 0 {
+		t.Errorf("group: got %d rows, want 0", n)
+	}
+	for _, table := range []string{"user_group_members", "device_group_members", "group_invitations"} {
+		if n := countRows(t, db, table, "group_id = ?", group.ID); n != 0 {
+			t.Errorf("%s rows for deleted group: got %d, want 0", table, n)
+		}
+	}
+	if n := countRows(t, db, "users", "id = ?", user.ID); n != 1 {
+		t.Errorf("user: got %d rows, want 1", n)
+	}
+	if n := countRows(t, db, "devices", "id = ?", device.ID); n != 1 {
+		t.Errorf("device: got %d rows, want 1", n)
+	}
+	for _, sv := range []struct{ table, id string }{
+		{"user_group_members", otherMember.ID},
+		{"device_group_members", otherDGM.ID},
+		{"group_invitations", otherInv.ID},
+	} {
+		if n := countRows(t, db, sv.table, "id = ?", sv.id); n != 1 {
+			t.Errorf("other group's %s row: got %d, want 1", sv.table, n)
+		}
+	}
+}
+
+func TestDeleteUserGroup_NotFound_ReturnsFalse(t *testing.T) {
+	_, resolver, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+
+	ok, err := resolver.deleteUserGroup(context.Background(), "no-such-group")
+	if err != nil {
+		t.Fatalf("deleteUserGroup: %v", err)
+	}
+	if ok {
+		t.Errorf("deleteUserGroup of a missing group returned true, want false")
+	}
 }
