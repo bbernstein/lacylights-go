@@ -1253,7 +1253,7 @@ func (r *mutationResolver) CreateFixtureInstance(ctx context.Context, input gene
 		if err != nil {
 			return nil, err
 		}
-		fixture.ChannelCount = intPtr(len(modeChannels))
+		fixture.ChannelCount = intPtr(channelFootprint(modeChannels, modeChannelOffset))
 
 		for _, mc := range modeChannels {
 			// Get the channel definition for type info
@@ -1280,7 +1280,7 @@ func (r *mutationResolver) CreateFixtureInstance(ctx context.Context, input gene
 		if err != nil {
 			return nil, err
 		}
-		fixture.ChannelCount = intPtr(len(defChannels))
+		fixture.ChannelCount = intPtr(channelFootprint(defChannels, definitionChannelOffset))
 
 		for _, dc := range defChannels {
 			instanceChannels = append(instanceChannels, models.InstanceChannel{

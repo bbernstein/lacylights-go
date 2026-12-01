@@ -28,10 +28,32 @@ func (r *mutationResolver) findModeForDefinition(ctx context.Context, modeID, de
 	return mode, nil
 }
 
+// channelFootprint returns how many DMX addresses a channel layout spans: the
+// highest offset plus one, or 0 for an empty layout. It is the value an
+// instance's channel_count must hold. Counting rows is not enough: a stub
+// definition or mode made by the startup orphan repair keeps the instance's
+// original offsets, so offsets 0 and 2 span three addresses, and ChannelMap /
+// SuggestChannelAssignment would otherwise treat the third one as free.
+// For a contiguous 0..n-1 layout it equals the row count.
+func channelFootprint[T any](rows []T, offset func(T) int) int {
+	footprint := 0
+	for _, row := range rows {
+		if end := offset(row) + 1; end > footprint {
+			footprint = end
+		}
+	}
+	return footprint
+}
+
+func modeChannelOffset(mc models.ModeChannel) int { return mc.Offset }
+
+func definitionChannelOffset(dc models.ChannelDefinition) int { return dc.Offset }
+
 // buildRebuiltInstanceChannels reads the channel layout for an instance whose
 // definition or mode changed: the mode's channels when modeID is non-nil,
 // otherwise the definition's channels. It returns the new instance channels
-// (each with a fresh ID and FixtureID set) and the channel count to store.
+// (each with a fresh ID and FixtureID set) and the channel count to store,
+// which is the layout's footprint (see channelFootprint).
 //
 // It only reads through the root-DB repository, so callers must run it
 // before opening the write transaction (the single-connection test DB would
@@ -60,7 +82,7 @@ func (r *mutationResolver) buildRebuiltInstanceChannels(ctx context.Context, fix
 				})
 			}
 		}
-		return channels, len(modeChannels), nil
+		return channels, channelFootprint(modeChannels, modeChannelOffset), nil
 	}
 
 	defChannels, err := r.FixtureRepo.GetDefinitionChannels(ctx, definitionID)
@@ -76,5 +98,5 @@ func (r *mutationResolver) buildRebuiltInstanceChannels(ctx context.Context, fix
 			Type:      dc.Type,
 		})
 	}
-	return channels, len(defChannels), nil
+	return channels, channelFootprint(defChannels, definitionChannelOffset), nil
 }
