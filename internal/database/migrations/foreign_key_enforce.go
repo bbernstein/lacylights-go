@@ -178,10 +178,20 @@ func backupBeforeEnforcing(db *gorm.DB, dbPath string, opts EnforceOptions) (str
 }
 
 func writeBackup(db *gorm.DB, partial, dest string, backup func(*gorm.DB, string) error) error {
+	// The backup holds password hashes and OAuth tokens. Create it empty
+	// with mode 0600 first (VACUUM INTO accepts an empty destination), so it
+	// is never readable by other local users, whatever the umask.
+	f, err := os.OpenFile(partial, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("create backup: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("create backup: %w", err)
+	}
 	if err := backup(db, partial); err != nil {
 		return err
 	}
-	f, err := os.Open(partial)
+	f, err = os.Open(partial)
 	if err != nil {
 		return fmt.Errorf("open backup: %w", err)
 	}

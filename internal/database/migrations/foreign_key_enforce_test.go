@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -492,4 +493,37 @@ func TestEnforceForeignKeys_NoSettingsTable_EnforcesWithoutFlag(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, report.Enforce)
 	assert.Empty(t, report.RebuiltTables)
+}
+
+// The backup holds password hashes and OAuth tokens, so it is owner-only
+// (0600) even when the process umask would make new files world-readable.
+func TestEnforceForeignKeys_BackupIsOwnerOnly(t *testing.T) {
+	prev := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(prev) })
+
+	db, path := openEnforceFileDB(t)
+	seedDirty(t, db)
+	captureLog(t)
+
+	report, err := EnforceForeignKeys(db, path, enforceOpts())
+	require.NoError(t, err)
+	require.FileExists(t, report.BackupPath)
+	info, err := os.Stat(report.BackupPath)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
+
+// A destination that cannot be created (here: its directory is gone) fails
+// the backup before VACUUM INTO runs, and nothing is changed.
+func TestWriteBackup_CreateFailure(t *testing.T) {
+	db := openTestDB(t)
+	dir := filepath.Join(t.TempDir(), "missing")
+	called := false
+	err := writeBackup(db, filepath.Join(dir, "x.bak.partial"), filepath.Join(dir, "x.bak"), func(*gorm.DB, string) error {
+		called = true
+		return nil
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "create backup:")
+	assert.False(t, called, "the backup must not run when its file cannot be created")
 }

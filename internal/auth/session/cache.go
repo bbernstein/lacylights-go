@@ -120,6 +120,12 @@ func (c *Cache) SetIfNotInvalidatedSince(tokenHash string, s *CachedSession, sin
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	// cleanup forgets invalidations older than ttl, so for an operation that
+	// started more than ttl ago an invalidation after since may already be
+	// gone. Such a fill is refused; the next request reads the database.
+	if time.Since(since) > c.ttl {
+		return false
+	}
 	if at, ok := c.invalidatedAt[s.UserID]; ok && !at.Before(since) {
 		return false
 	}

@@ -1109,3 +1109,19 @@ func TestManager_DeleteByUserID_ReturnsDBError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "database is closed")
 }
+
+// An operation that started more than ttl ago must not fill the cache: the
+// user's invalidation after it may already have been pruned by cleanup.
+func TestCache_SetIfNotInvalidatedSince_RefusesOperationOlderThanTTL(t *testing.T) {
+	cache := NewCache(CacheConfig{MaxSize: 10, TTL: 10 * time.Millisecond})
+	defer cache.Stop()
+
+	since := time.Now()
+	cache.DeleteByUserID("u1") // logged out after the read started
+	time.Sleep(20 * time.Millisecond)
+	cache.cleanup() // ...and that invalidation is now forgotten
+
+	ok := cache.SetIfNotInvalidatedSince("hash-1", &CachedSession{UserID: "u1", SessionID: "s1", ExpiresAt: time.Now().Add(time.Hour)}, since)
+	assert.False(t, ok)
+	assert.Equal(t, 0, cache.Size())
+}
