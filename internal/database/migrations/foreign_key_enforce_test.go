@@ -577,6 +577,16 @@ func TestEnforceForeignKeys_RefusesWhenForeignKeysOn(t *testing.T) {
 	assert.False(t, report.Enforce)
 }
 
+func TestCleanupForeignKeyViolations_RefusesWhenForeignKeysOn(t *testing.T) {
+	db := openFKTestDBWithFK(t)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		_, _, _, err := CleanupForeignKeyViolations(tx)
+		return err
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errForeignKeysOn)
+}
+
 func TestEnforceForeignKeys_SQLErrorRollsBack(t *testing.T) {
 	db, path := openEnforceFileDB(t)
 	execAll(t, db,

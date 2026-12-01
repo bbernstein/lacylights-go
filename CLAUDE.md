@@ -90,6 +90,19 @@ The GraphQL schema at `internal/graphql/schema/schema.graphql` is the **source o
 - Use transactions for multi-step operations
 - Database schema is managed via GORM AutoMigrate (in server startup and test setup code), not separate migration files
 
+### Foreign-Key Enforcement (startup)
+- `prepareDatabase` (`cmd/server/database_startup.go`) connects with foreign keys OFF, runs
+  `runSchemaMigrations`, then `loadOFLThenRepairOrphans`, then `migrations.EnforceForeignKeys`
+  (backup, normalization to the 44 canonical FKs, violation cleanup), and finally reconnects with
+  `foreign_keys(1)`.
+- Every AutoMigrate, table rebuild and DROP TABLE belongs in `runSchemaMigrations`, which refuses to
+  run with foreign keys on (DROP TABLE would fire ON DELETE CASCADE).
+- The FK step never stops startup: any failure or unresolved violation boots FK-off with a WARNING.
+- A boot that changes data first writes `<db dir>/backups/<db>.pre-fk-<UTC>.bak` (0600, folder 0700);
+  the newest `KeepBackups` (3) are kept.
+- Every connection uses `_txlock=immediate`, so every transaction takes the write lock at BEGIN.
+  Use plain reads, not transactions, for read-only work.
+
 ### Error Handling
 - Return structured GraphQL errors for client-facing issues
 - Log internal errors with context

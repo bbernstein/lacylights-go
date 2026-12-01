@@ -635,7 +635,21 @@ func reportedReferenceGuards(tx *gorm.DB, parent string) ([]string, error) {
 // based: it acts on all rows whose parent is missing. A Delete skips rows
 // that a Report child still uses, and every row of a tainted purged project
 // (see projectTaint); those rows stay and are reported as unresolved.
+//
+// tx must be a transaction on a connection with foreign keys OFF, as
+// EnforceForeignKeys provides: with them on, a Delete would fire ON DELETE
+// CASCADE and remove rows the taint rule keeps, so that case is an error.
+// The taint list is a temp table, which exists only on the transaction's
+// own connection. Tainted projects are logged; only EnforceForeignKeys
+// returns their counts (ForeignKeyReport.Tainted).
 func CleanupForeignKeyViolations(tx *gorm.DB) (deleted, nulled, unresolved map[string]int64, err error) {
+	on, err := foreignKeysEnabled(tx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if on {
+		return nil, nil, nil, fmt.Errorf("clean up foreign-key violations: %w", errForeignKeysOn)
+	}
 	res, err := cleanupForeignKeyViolations(tx)
 	return res.deleted, res.nulled, res.unresolved, err
 }
