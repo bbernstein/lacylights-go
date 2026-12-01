@@ -4619,6 +4619,18 @@ func (r *mutationResolver) ImportProject(ctx context.Context, jsonContent string
 		importOpts.ImportBuiltInFixtures = *options.ImportBuiltInFixtures.Value()
 	}
 
+	// MERGE/REPLACE write into an existing project (and append modes to shared
+	// definitions): the caller must have access to the target project.
+	if importOpts.Mode != importservice.ImportModeCreate {
+		if importOpts.TargetProjectID != nil {
+			if err := r.ensureProjectAccess(ctx, *importOpts.TargetProjectID); err != nil {
+				return nil, err
+			}
+		} else if err := r.requireAuthenticated(ctx); err != nil {
+			return nil, err
+		}
+	}
+
 	// Set group ID for the imported project when auth is enabled and creating a new project.
 	// ImportOptionsInput doesn't expose a groupId field, so use the first available group.
 	if r.AuthService != nil && r.AuthService.IsEnabled() && importOpts.Mode == importservice.ImportModeCreate {
