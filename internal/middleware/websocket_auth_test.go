@@ -300,8 +300,12 @@ func TestAuthenticateConnectionParams_LayersOnUpgradeContext(t *testing.T) {
 	})
 
 	t.Run("payload device records the upgrade client address", func(t *testing.T) {
-		_ = mw.AuthenticateConnectionParams(upgradeContext(t, mw, nil), map[string]any{"X-Device-Fingerprint": "layer-fp"})
-		d := waitForDeviceLastSeen(t, db, "layer-dev")
+		// A device no earlier subtest touched: layer-dev's address was already
+		// written on the JWT path above, which would mask a regression on the
+		// device-fallback path.
+		createTestDevice(t, db, "addr-dev", "addr-fp", models.DeviceStatusApproved, models.DevicePermissionsOperator)
+		_ = mw.AuthenticateConnectionParams(upgradeContext(t, mw, nil), map[string]any{"X-Device-Fingerprint": "addr-fp"})
+		d := waitForDeviceLastSeen(t, db, "addr-dev")
 		if d.LastIPAddress == nil || *d.LastIPAddress != "10.0.0.7:5555" {
 			t.Errorf("LastIPAddress = %v, want 10.0.0.7:5555", d.LastIPAddress)
 		}
