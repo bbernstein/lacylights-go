@@ -444,60 +444,21 @@ func (m *Manager) runImport(ctx context.Context, opts *ImportOptions) (*ImportRe
 				return
 			}
 
-			jsonData := string(data)
-			newHash := ComputeFixtureHash(jsonData)
-
-			// Check if we should skip
-			key := fmt.Sprintf("%s/%s", manufacturerName, strings.TrimSuffix(fixtureFileName, ".json"))
-			currentHash, exists := currentHashes[key]
-
-			if exists && !opts.ForceReimport {
-				if currentHash == newHash {
-					// Unchanged, skip
-					summary.RecordSkipped()
-					atomic.AddInt64(&skipCount, 1)
-					m.statusTracker.IncrementSkipped()
-					return
-				}
-
-				// Changed - check if in use
-				defID, _ := m.updatesService.GetOFLDefinitionIDByManufacturerModel(ctx, manufacturerName, strings.TrimSuffix(fixtureFileName, ".json"))
-				if defID != "" {
-					count, ok := instanceCounts[defID]
-					if ok && count > 0 && !opts.UpdateInUseFixtures {
-						// In use and not allowed to update
-						summary.RecordSkipped()
-						atomic.AddInt64(&skipCount, 1)
-						m.statusTracker.IncrementSkipped()
-						return
-					}
-				}
-			}
-
-			// Import the fixture
-			_, err = m.service.ImportFixtureWithHash(ctx, manufacturerName, jsonData, newHash, "master", exists)
-			summary.Record(key, err)
-			if err != nil {
-				if IsSkippableImportError(err) {
-					// SkippedDuplicates already covers every "not imported on
-					// purpose" outcome (unchanged, in use, exists). OFL
-					// redirects are the same fixture under another name, so
-					// they are counted here too; the summary log lists them
-					// separately by category.
-					atomic.AddInt64(&skipCount, 1)
-					m.statusTracker.IncrementSkipped()
-					return
-				}
+			switch m.importFixtureFile(ctx, summary, manufacturerName, strings.TrimSuffix(fixtureFileName, ".json"), data, opts, currentHashes, instanceCounts) {
+			case importCreated:
+				atomic.AddInt64(&successCount, 1)
+				m.statusTracker.IncrementImported()
+			case importUpdated:
+				atomic.AddInt64(&successCount, 1)
+				atomic.AddInt64(&updateCount, 1)
+				m.statusTracker.IncrementImported()
+			case importSkipped:
+				atomic.AddInt64(&skipCount, 1)
+				m.statusTracker.IncrementSkipped()
+			default:
 				atomic.AddInt64(&failCount, 1)
 				m.statusTracker.IncrementFailed()
-				return
 			}
-
-			if exists {
-				atomic.AddInt64(&updateCount, 1)
-			}
-			atomic.AddInt64(&successCount, 1)
-			m.statusTracker.IncrementImported()
 		}(f)
 	}
 
@@ -631,4 +592,99 @@ func (m *Manager) saveImportMeta(ctx context.Context, stats ImportStats, usedBun
 	if err := m.db.WithContext(ctx).Create(meta).Error; err != nil {
 		log.Printf("Warning: failed to save import metadata: %v", err)
 	}
+}
+
+// importOutcome is the result of importing one fixture file in a bulk import.
+type importOutcome int
+
+const (
+	importCreated importOutcome = iota
+	importUpdated
+	importSkipped
+	importFailed
+)
+
+// fixtureModelForFile returns the model name a fixture file imports as: the
+// fixture JSON's "name" (what ImportFixtureWithHash stores as the model),
+// falling back to the file slug when the name is missing or the JSON does
+// not parse. The fallback only labels the summary entry; such files fail in
+// ImportFixtureWithHash.
+func fixtureModelForFile(data []byte, fileSlug string) string {
+	var header struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil || header.Name == "" {
+		return fileSlug
+	}
+	return header.Name
+}
+
+// importFixtureFile imports one OFL fixture file during a bulk import and
+// records the result in summary.
+//
+// Existing definitions are matched by manufacturer and the fixture JSON
+// name, the same key ImportFixtureWithHash and GetCurrentFixtureHashes use.
+// (Keying by the file slug never matched, so changed fixtures were never
+// updated.) A definition exists when it has a stored library hash or when an
+// OFL row with that manufacturer/model exists without one. Unless
+// ForceReimport is set, unchanged fixtures, hash-less existing definitions
+// and changed fixtures in use (without UpdateInUseFixtures) are skipped
+// without a write. Everything else is imported, updating an existing
+// definition in place.
+func (m *Manager) importFixtureFile(ctx context.Context, summary *ImportSummary, manufacturerName, fileSlug string, data []byte, opts *ImportOptions, currentHashes map[string]string, instanceCounts map[string]int) importOutcome {
+	jsonData := string(data)
+	newHash := ComputeFixtureHash(jsonData)
+
+	model := fixtureModelForFile(data, fileSlug)
+	key := manufacturerName + "/" + model
+	currentHash, hasHash := currentHashes[key]
+
+	if hasHash && !opts.ForceReimport && currentHash == newHash {
+		// Unchanged since the last import.
+		summary.RecordSkipped()
+		return importSkipped
+	}
+
+	exists := hasHash
+	var defID string
+	if !hasHash || !opts.ForceReimport {
+		id, err := m.updatesService.GetOFLDefinitionIDByManufacturerModel(ctx, manufacturerName, model)
+		if err != nil {
+			summary.Record(key, fmt.Errorf("error checking existing fixture: %w", err))
+			return importFailed
+		}
+		defID = id
+		exists = exists || defID != ""
+	}
+
+	if exists && !opts.ForceReimport {
+		if !hasHash {
+			// Hash-less existing definition (pasted JSON or a legacy
+			// import): only ForceReimport overwrites it.
+			summary.RecordSkipped()
+			return importSkipped
+		}
+		if defID != "" && instanceCounts[defID] > 0 && !opts.UpdateInUseFixtures {
+			// Changed but in use, and not allowed to update.
+			summary.RecordSkipped()
+			return importSkipped
+		}
+	}
+
+	_, err := m.service.ImportFixtureWithHash(ctx, manufacturerName, jsonData, newHash, "master", exists)
+	summary.Record(key, err)
+	if err != nil {
+		if IsSkippableImportError(err) {
+			// SkippedDuplicates already covers every "not imported on
+			// purpose" outcome (unchanged, in use, exists). OFL redirects
+			// are the same fixture under another name, so they are counted
+			// here too; the summary log lists them separately by category.
+			return importSkipped
+		}
+		return importFailed
+	}
+	if exists {
+		return importUpdated
+	}
+	return importCreated
 }
