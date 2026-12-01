@@ -116,7 +116,7 @@ The fade engine (`internal/services/fade/`) handles smooth DMX transitions:
 - Definition mutation auth (auth enabled only): create/bulkCreate/importOFLFixture (incl. replace)/importGdtfFixtures
   require authentication (user or approved device); update/bulkUpdate/delete/bulkDelete/triggerOFLImport/cancelOFLImport
   and setFixtureSourcePrecedence require admin. updateSetting/updateRepository/updateAllRepositories are admin-only;
-  importProject MERGE requires access to targetProjectId.
+  importProject MERGE requires access to targetProjectId (or authentication when it is omitted).
 
 ### Eos ASCII Import/Export
 - Parser/mapper: `internal/services/import_eos/`

@@ -2875,7 +2875,10 @@ type Mutation {
   # Native LacyLights Import/Export
   exportProject(projectId: ID!, options: ExportOptionsInput): ExportResult!
     @deprecated(reason: "Use Query.projectExport")
-  "In MERGE mode the caller must have access to targetProjectId when authentication is enabled."
+  """
+  When authentication is enabled, MERGE requires access to targetProjectId,
+  or authentication when targetProjectId is omitted.
+  """
   importProject(jsonContent: String!, options: ImportOptionsInput!): ImportResult!
 
   # QLC+ Import/Export (data-modifying operations)
