@@ -460,6 +460,38 @@ func TestBulkDeleteLooks_SkipsInUseLooksWithoutEmptyingThem(t *testing.T) {
 	assertNoOrphanRows(t, resolver.db)
 }
 
+func TestBulkDeleteLooks_AllInUseOrMissing_DeletesNothing(t *testing.T) {
+	c, resolver, cleanup := setupDeletePolicyResolver(t)
+	defer cleanup()
+
+	projectID, fixtureID := seedDeletePolicyFixture(t, c)
+	lookA := createDeletePolicyLook(t, c, projectID, fixtureID, "A")
+	createDeletePolicyCue(t, c, projectID, lookA)
+
+	var del struct {
+		BulkDeleteLooks struct {
+			DeletedCount int      `json:"deletedCount"`
+			DeletedIds   []string `json:"deletedIds"`
+		} `json:"bulkDeleteLooks"`
+	}
+	if err := c.Post(`mutation($ids: [ID!]!) { bulkDeleteLooks(lookIds: $ids) { deletedCount deletedIds } }`,
+		&del, client.Var("ids", []string{lookA, "no-such-look"})); err != nil {
+		t.Fatalf("bulkDeleteLooks: %v", err)
+	}
+	if del.BulkDeleteLooks.DeletedCount != 0 {
+		t.Errorf("deletedCount = %d, want 0 (one look in use, one ID missing)", del.BulkDeleteLooks.DeletedCount)
+	}
+	if len(del.BulkDeleteLooks.DeletedIds) != 0 {
+		t.Errorf("deletedIds = %v, want none", del.BulkDeleteLooks.DeletedIds)
+	}
+	if n := countRows(t, resolver.db, "looks", "id = ?", lookA); n != 1 {
+		t.Errorf("in-use look A: got %d rows, want 1", n)
+	}
+	if n := lookFixtureValueCount(t, c, lookA); n != 1 {
+		t.Errorf("look A fixture values: got %d, want 1", n)
+	}
+}
+
 // deleteUserScenario holds the IDs seeded by seedDeleteUserScenario.
 type deleteUserScenario struct {
 	userID, otherUserID                    string

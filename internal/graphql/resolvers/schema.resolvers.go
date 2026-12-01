@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bbernstein/lacylights-go/internal/database/models"
+	"github.com/bbernstein/lacylights-go/internal/database/repositories"
 	"github.com/bbernstein/lacylights-go/internal/graphql/generated"
 	"github.com/bbernstein/lacylights-go/internal/middleware"
 	importservice "github.com/bbernstein/lacylights-go/internal/services/import"
@@ -2348,9 +2349,17 @@ func (r *mutationResolver) BulkDeleteLooks(ctx context.Context, lookIds []string
 	// Delete the looks
 	var deletedIds []string
 	for _, id := range lookIds {
+		// IDs that did not resolve to a look are not reported as deleted.
+		if _, found := lookInfos[id]; !found {
+			continue
+		}
 		// Delete the look and its fixture values in one transaction. Looks
-		// still used by cues or look board buttons are skipped untouched.
+		// still used by cues or look board buttons are skipped untouched;
+		// any other failure is logged so it is not mistaken for "in use".
 		if err := r.LookRepo.Delete(ctx, id); err != nil {
+			if !errors.Is(err, repositories.ErrLookInUse) {
+				log.Printf("bulkDeleteLooks: failed to delete look %s: %v", id, err)
+			}
 			continue
 		}
 

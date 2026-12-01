@@ -118,6 +118,11 @@ const (
 // effect using one of its effects, an effect membership, look value or
 // fixture group member using one of its fixtures) are removed too, so
 // nothing is left dangling.
+//
+// TODO(6m): those cross-project removals record no undo operation and publish
+// no cue-list or look-board update for the other projects, so their open
+// clients stay stale until they refresh (the pre-FK1 purge loop had the same
+// gap).
 var projectPurgeStatements = []string{
 	"DELETE FROM operations WHERE project_id = @pid",
 	"DELETE FROM operation_pointers WHERE project_id = @pid",
