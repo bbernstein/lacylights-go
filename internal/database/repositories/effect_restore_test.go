@@ -247,6 +247,50 @@ func TestEffectRepository_Restore_SkipsExistingParentPair(t *testing.T) {
 	assertNoOrphans(t, db)
 }
 
+// The add APIs allow several rows for one parent pair. A restore of two
+// captured rows that share a pair must put both back: the pair check only
+// looks at rows that existed before the restore began.
+func TestEffectRepository_Restore_CapturedRowsSharingAPairAreAllRestored(t *testing.T) {
+	db := newCascadeTestDB(t)
+	ctx := context.Background()
+	seedRestoreGraph(t, db)
+	repo := NewEffectRepository(db)
+
+	if err := repo.RestoreEffectMemberships(ctx,
+		[]models.EffectFixture{
+			{ID: "ef1", EffectID: "e", FixtureID: "fa"},
+			{ID: "ef2", EffectID: "e", FixtureID: "fa"},
+		},
+		[]models.EffectChannel{
+			{ID: "ec1", EffectFixtureID: "ef1"},
+			{ID: "ec2", EffectFixtureID: "ef2"},
+		},
+	); err != nil {
+		t.Fatalf("RestoreEffectMemberships: %v", err)
+	}
+	if n := countWhere(t, db, "effect_fixtures", "id IN ?", []string{"ef1", "ef2"}); n != 2 {
+		t.Errorf("effect_fixtures ef1+ef2 sharing (e, fa): got %d, want 2", n)
+	}
+	if n := countWhere(t, db, "effect_channels", "id IN ?", []string{"ec1", "ec2"}); n != 2 {
+		t.Errorf("effect_channels ec1+ec2: got %d, want 2", n)
+	}
+
+	if err := repo.RestoreCueEffects(ctx, []models.CueEffect{
+		{ID: "ce1", CueID: "c1", EffectID: "e", Intensity: 40, Speed: 1},
+		{ID: "ce2", CueID: "c1", EffectID: "e", Intensity: 80, Speed: 2},
+	}); err != nil {
+		t.Fatalf("RestoreCueEffects: %v", err)
+	}
+	var got []models.CueEffect
+	if err := db.Where("cue_id = ? AND effect_id = ?", "c1", "e").Order("id").Find(&got).Error; err != nil {
+		t.Fatalf("load cue_effects: %v", err)
+	}
+	if len(got) != 2 || got[0].ID != "ce1" || got[0].Intensity != 40 || got[1].ID != "ce2" || got[1].Intensity != 80 {
+		t.Errorf("cue_effects for (c1, e) = %+v, want ce1 (40) and ce2 (80)", got)
+	}
+	assertNoOrphans(t, db)
+}
+
 func TestEffectRepository_Restore_EmptyInputIsNoOp(t *testing.T) {
 	// A database with NO tables: any query would fail with "no such table",
 	// so a nil error proves the empty-input path never touches the DB.

@@ -476,8 +476,9 @@ func rowExists(tx *gorm.DB, model any, where string, args ...any) (bool, error) 
 // RestoreEffectMemberships re-inserts effect_fixtures and effect_channels
 // rows captured for undo, keeping their original IDs, in one transaction.
 // An effect_fixture is inserted only if its effect and fixture exist, no row
-// has its ID, and no row already links the same (effect_id, fixture_id). A
-// channel is inserted only if its effect_fixture row exists (after the
+// has its ID, and no row linked the same (effect_id, fixture_id) before the
+// restore began. Captured rows that share a pair are all restored, because
+// the add APIs allow several rows per pair. A channel is inserted only if its effect_fixture row exists (after the
 // fixture inserts) and no row has its ID. Empty input is a no-op that never
 // touches the database, so snapshots recorded before these fields existed
 // still apply.
@@ -486,7 +487,21 @@ func (r *EffectRepository) RestoreEffectMemberships(ctx context.Context, fixture
 		return nil
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Pair conflicts are judged against the rows present before any
+		// insert, so a captured row is not blocked by one restored here.
+		efPairLinked := make([]bool, len(fixtures))
 		for i := range fixtures {
+			linked, err := rowExists(tx, &models.EffectFixture{}, "effect_id = ? AND fixture_id = ?",
+				fixtures[i].EffectID, fixtures[i].FixtureID)
+			if err != nil {
+				return err
+			}
+			efPairLinked[i] = linked
+		}
+		for i := range fixtures {
+			if efPairLinked[i] {
+				continue
+			}
 			ef := fixtures[i]
 			ok, err := canRestoreEffectFixture(tx, &ef)
 			if err != nil {
@@ -525,8 +540,8 @@ func (r *EffectRepository) RestoreEffectMemberships(ctx context.Context, fixture
 	})
 }
 
-// canRestoreEffectFixture reports whether ef's parents exist and neither its
-// ID nor its (effect_id, fixture_id) pair is already present.
+// canRestoreEffectFixture reports whether ef's parents exist and its ID is
+// not already present. The caller checks the (effect_id, fixture_id) pair.
 func canRestoreEffectFixture(tx *gorm.DB, ef *models.EffectFixture) (bool, error) {
 	checks := []struct {
 		model any
@@ -537,7 +552,6 @@ func canRestoreEffectFixture(tx *gorm.DB, ef *models.EffectFixture) (bool, error
 		{&models.Effect{}, "id = ?", []any{ef.EffectID}, true},
 		{&models.FixtureInstance{}, "id = ?", []any{ef.FixtureID}, true},
 		{&models.EffectFixture{}, "id = ?", []any{ef.ID}, false},
-		{&models.EffectFixture{}, "effect_id = ? AND fixture_id = ?", []any{ef.EffectID, ef.FixtureID}, false},
 	}
 	for _, c := range checks {
 		exists, err := rowExists(tx, c.model, c.where, c.args...)
@@ -553,8 +567,9 @@ func canRestoreEffectFixture(tx *gorm.DB, ef *models.EffectFixture) (bool, error
 
 // RestoreCueEffects re-inserts cue_effects rows captured for undo, keeping
 // their original IDs, in one transaction. A row is inserted only if its cue
-// and effect exist, no row has its ID, and no row already links the same
-// (cue_id, effect_id). Rows are inserted from a column map, not a struct:
+// and effect exist, no row has its ID, and no row linked the same
+// (cue_id, effect_id) before the restore began (captured rows that share a
+// pair are all restored, since AddEffectToCue allows that). Rows are inserted from a column map, not a struct:
 // the default:100.0 / default:1.0 tags would make GORM store a zero
 // Intensity or Speed as the default. Empty input is a no-op that never
 // touches the database.
@@ -563,7 +578,21 @@ func (r *EffectRepository) RestoreCueEffects(ctx context.Context, cueEffects []m
 		return nil
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Pair conflicts are judged against the rows present before any
+		// insert, so a captured row is not blocked by one restored here.
+		cePairLinked := make([]bool, len(cueEffects))
 		for i := range cueEffects {
+			linked, err := rowExists(tx, &models.CueEffect{}, "cue_id = ? AND effect_id = ?",
+				cueEffects[i].CueID, cueEffects[i].EffectID)
+			if err != nil {
+				return err
+			}
+			cePairLinked[i] = linked
+		}
+		for i := range cueEffects {
+			if cePairLinked[i] {
+				continue
+			}
 			ce := cueEffects[i]
 			ok, err := canRestoreCueEffect(tx, &ce)
 			if err != nil {
@@ -592,8 +621,8 @@ func (r *EffectRepository) RestoreCueEffects(ctx context.Context, cueEffects []m
 	})
 }
 
-// canRestoreCueEffect reports whether ce's parents exist and neither its ID
-// nor its (cue_id, effect_id) pair is already present.
+// canRestoreCueEffect reports whether ce's parents exist and its ID is not
+// already present. The caller checks the (cue_id, effect_id) pair.
 func canRestoreCueEffect(tx *gorm.DB, ce *models.CueEffect) (bool, error) {
 	checks := []struct {
 		model any
@@ -604,7 +633,6 @@ func canRestoreCueEffect(tx *gorm.DB, ce *models.CueEffect) (bool, error) {
 		{&models.Cue{}, "id = ?", []any{ce.CueID}, true},
 		{&models.Effect{}, "id = ?", []any{ce.EffectID}, true},
 		{&models.CueEffect{}, "id = ?", []any{ce.ID}, false},
-		{&models.CueEffect{}, "cue_id = ? AND effect_id = ?", []any{ce.CueID, ce.EffectID}, false},
 	}
 	for _, c := range checks {
 		exists, err := rowExists(tx, c.model, c.where, c.args...)
