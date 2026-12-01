@@ -14,7 +14,7 @@ import (
 
 func newFixtureGroupRepoForTest(t *testing.T) (*FixtureGroupRepository, *FixtureRepository, *gorm.DB) {
 	t.Helper()
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	if err := db.AutoMigrate(
@@ -42,6 +42,10 @@ func newFixtureGroupRepoForTest(t *testing.T) (*FixtureGroupRepository, *Fixture
 
 func seedFixtureForGroup(t *testing.T, fr *FixtureRepository, projectID, refID string) *models.FixtureInstance {
 	t.Helper()
+	// Parent project row (foreign keys are enforced).
+	if err := fr.db.FirstOrCreate(&models.Project{}, models.Project{ID: projectID, Name: projectID}).Error; err != nil {
+		t.Fatalf("create project: %v", err)
+	}
 	def := &models.FixtureDefinition{Manufacturer: "Generic", Model: "Dimmer", Type: "DIMMER"}
 	if err := fr.CreateDefinition(context.Background(), def); err != nil {
 		t.Fatalf("create def: %v", err)
@@ -444,7 +448,6 @@ func TestFixtureGroupRepository_AssignAndPersistMissingEosNumbers(t *testing.T) 
 		t.Fatalf("re-run: %v", err)
 	}
 }
-
 
 func TestFixtureGroupRepository_GetMembersByGroupIDs(t *testing.T) {
 	repo, fr, _ := newFixtureGroupRepoForTest(t)

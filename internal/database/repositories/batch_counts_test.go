@@ -9,7 +9,7 @@ import (
 )
 
 func TestBatchedCountsAndLookups(t *testing.T) {
-	tdb, cleanup := setupTestDB(t)
+	tdb, cleanup := setupTestDBNoFK(t)
 	defer cleanup()
 	db := tdb.DB
 	ctx := context.Background()
@@ -126,7 +126,7 @@ func TestChunkIDs(t *testing.T) {
 // Lookups with more IDs than one IN clause takes are split into chunks and
 // still return every match.
 func TestBatchedLookups_ManyIDs(t *testing.T) {
-	tdb, cleanup := setupTestDB(t)
+	tdb, cleanup := setupTestDBNoFK(t)
 	defer cleanup()
 	db := tdb.DB
 	ctx := context.Background()
@@ -157,7 +157,7 @@ func TestBatchedLookups_ManyIDs(t *testing.T) {
 }
 
 func TestRowCounter(t *testing.T) {
-	tdb, cleanup := setupTestDB(t)
+	tdb, cleanup := setupTestDBNoFK(t)
 	defer cleanup()
 	db := tdb.DB
 	ctx := context.Background()
@@ -183,7 +183,7 @@ func TestRowCounter(t *testing.T) {
 }
 
 func TestRowCounter_ExactExportCounts(t *testing.T) {
-	tdb, cleanup := setupTestDB(t)
+	tdb, cleanup := setupTestDBNoFK(t)
 	defer cleanup()
 	db := tdb.DB
 	ctx := context.Background()
@@ -227,7 +227,7 @@ func TestRowCounter_ExactExportCounts(t *testing.T) {
 }
 
 func TestOrphanModesAndProjectFixtureValues(t *testing.T) {
-	tdb, cleanup := setupTestDB(t)
+	tdb, cleanup := setupTestDBNoFK(t)
 	defer cleanup()
 	db := tdb.DB
 	ctx := context.Background()
@@ -286,7 +286,7 @@ func TestChunkIDs_DeduplicatesAcrossChunks(t *testing.T) {
 		t.Errorf("total ids = %d, want %d", total, maxInVars+1)
 	}
 
-	tdb, cleanup := setupTestDB(t)
+	tdb, cleanup := setupTestDBNoFK(t)
 	defer cleanup()
 	if err := tdb.DB.Create(&[]models.InstanceChannel{{ID: "c1", FixtureID: "dup", Offset: 0}, {ID: "c2", FixtureID: "dup", Offset: 1}}).Error; err != nil {
 		t.Fatal(err)
@@ -298,7 +298,7 @@ func TestChunkIDs_DeduplicatesAcrossChunks(t *testing.T) {
 }
 
 func TestMaxChannelOffsetByFixtureIDs(t *testing.T) {
-	tdb, cleanup := setupTestDB(t)
+	tdb, cleanup := setupTestDBNoFK(t)
 	defer cleanup()
 	if err := tdb.DB.Create(&[]models.InstanceChannel{
 		{ID: "a0", FixtureID: "a", Offset: 0}, {ID: "a5", FixtureID: "a", Offset: 5}, {ID: "b0", FixtureID: "b", Offset: 0},

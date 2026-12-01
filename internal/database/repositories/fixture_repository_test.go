@@ -311,6 +311,7 @@ func TestFixtureRepository_FindByIDs(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	repo := NewFixtureRepository(testDB.DB)
+	mustCreate(t, testDB.DB, &models.Project{ID: "p1", Name: "p1"}) // parent row (FKs enforced)
 
 	def := &models.FixtureDefinition{Manufacturer: "Generic", Model: "Dimmer", Type: "DIMMER"}
 	if err := repo.CreateDefinition(ctx, def); err != nil {
@@ -358,6 +359,7 @@ func TestFixtureRepository_GetInstanceChannelsByFixtureIDs(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	repo := NewFixtureRepository(testDB.DB)
+	mustCreate(t, testDB.DB, &models.Project{ID: "p1", Name: "p1"}) // parent row (FKs enforced)
 
 	def := &models.FixtureDefinition{Manufacturer: "Generic", Model: "RGB", Type: "DIMMER"}
 	if err := repo.CreateDefinition(ctx, def); err != nil {
@@ -468,6 +470,7 @@ func TestFixtureRepository_Delete_CascadesInstanceChannels(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	repo := NewFixtureRepository(testDB.DB)
+	mustCreate(t, testDB.DB, &models.Project{ID: "p1", Name: "p1"}) // parent row (FKs enforced)
 
 	def := &models.FixtureDefinition{Manufacturer: "Generic", Model: "RGB", Type: "DIMMER"}
 	if err := repo.CreateDefinition(ctx, def); err != nil {

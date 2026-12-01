@@ -27,6 +27,7 @@ func captureResolverLog(t *testing.T) *bytes.Buffer {
 // modeName.
 func seedInstanceInMode(t *testing.T, resolver *Resolver, definitionID, modeName string) {
 	t.Helper()
+	createParentProject(t, resolver.db, "p1") // parent row (foreign keys are enforced)
 	id := cuid.New()
 	if err := resolver.db.Create(&models.FixtureInstance{
 		ID: id, RefID: id, Name: "F-" + id, DefinitionID: definitionID, ModeName: &modeName,

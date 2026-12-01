@@ -418,6 +418,7 @@ func TestDeleteFixtureDefinition_RefusesWhenInUse(t *testing.T) {
 	def, mode := seedDefinitionWithMode(t, resolver)
 	before := channelIDsByName(t, db, def.ID)
 
+	createParentProject(t, db, "p1") // parent row (foreign keys are enforced)
 	instID := cuid.New()
 	if err := db.Create(&models.FixtureInstance{
 		ID: instID, RefID: instID, Name: "F1", DefinitionID: def.ID, ProjectID: "p1", Universe: 1, StartChannel: 1,

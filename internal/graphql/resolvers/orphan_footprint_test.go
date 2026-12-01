@@ -59,7 +59,7 @@ func footprintChannelCount(t *testing.T, resolver *Resolver, fixtureID string) i
 // layout's footprint (highest offset + 1 = 3), not its row count (2), so the
 // channel suggestion never hands out Blue's address (12) to another fixture.
 func TestUpdateFixtureInstance_RepatchGappedStubModeStoresFootprint(t *testing.T) {
-	_, resolver, cleanup := testSetup(t)
+	_, resolver, cleanup := testSetupNoFK(t) // seeds a legacy orphan instance
 	defer cleanup()
 	ctx := context.Background()
 
@@ -95,7 +95,7 @@ func TestUpdateFixtureInstance_RepatchGappedStubModeStoresFootprint(t *testing.T
 // Moving a fixture onto the gapped stub definition without a mode rebuilds its
 // channels from the definition's channels; the stored count is the footprint.
 func TestUpdateFixtureInstance_RepatchOntoGappedStubDefinitionStoresFootprint(t *testing.T) {
-	_, resolver, cleanup := testSetup(t)
+	_, resolver, cleanup := testSetupNoFK(t) // seeds a legacy orphan instance
 	defer cleanup()
 	ctx := context.Background()
 
@@ -117,7 +117,7 @@ func TestUpdateFixtureInstance_RepatchOntoGappedStubDefinitionStoresFootprint(t 
 // Creating a new fixture on the gapped stub stores the footprint, with and
 // without a mode.
 func TestCreateFixtureInstance_OnGappedStubStoresFootprint(t *testing.T) {
-	_, resolver, cleanup := testSetup(t)
+	_, resolver, cleanup := testSetupNoFK(t) // seeds a legacy orphan instance
 	defer cleanup()
 	ctx := context.Background()
 

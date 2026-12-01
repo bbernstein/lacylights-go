@@ -20,7 +20,19 @@ import (
 // cascades and orphan checks read but testSetup does not migrate.
 func setupDeletePolicyResolver(t *testing.T) (*client.Client, *Resolver, func()) {
 	t.Helper()
-	c, resolver, cleanup := testSetup(t)
+	return setupDeletePolicyResolverWith(t, testSetup)
+}
+
+// setupDeletePolicyResolverNoFK is setupDeletePolicyResolver without
+// foreign-key enforcement, for tests that deliberately model legacy orphans.
+func setupDeletePolicyResolverNoFK(t *testing.T) (*client.Client, *Resolver, func()) {
+	t.Helper()
+	return setupDeletePolicyResolverWith(t, testSetupNoFK)
+}
+
+func setupDeletePolicyResolverWith(t *testing.T, setup func(*testing.T) (*client.Client, *Resolver, func())) (*client.Client, *Resolver, func()) {
+	t.Helper()
+	c, resolver, cleanup := setup(t)
 	if err := resolver.db.AutoMigrate(
 		&models.Effect{},
 		&models.EffectFixture{},
@@ -712,7 +724,7 @@ func TestDeleteUser_PersonalGroupNameFreedForReRegistration(t *testing.T) {
 }
 
 func TestDeleteUser_NotFound_ReturnsFalse(t *testing.T) {
-	_, resolver, cleanup := setupDeletePolicyResolver(t)
+	_, resolver, cleanup := setupDeletePolicyResolverNoFK(t) // models a group whose owner row is gone
 	defer cleanup()
 
 	// A personal group whose owner row is already gone: deleting the

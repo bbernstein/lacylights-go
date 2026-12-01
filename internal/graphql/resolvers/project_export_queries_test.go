@@ -124,6 +124,7 @@ func TestProjectExportQueries_AccessControl(t *testing.T) {
 
 	groupID := cuid.New()
 	otherGroupID := cuid.New()
+	createParentGroups(t, r.db, groupID, otherGroupID) // parent rows (foreign keys are enforced)
 	project := &models.Project{ID: cuid.New(), Name: "Owned by G1", GroupID: &groupID}
 	require.NoError(t, r.ProjectRepo.Create(context.Background(), project))
 

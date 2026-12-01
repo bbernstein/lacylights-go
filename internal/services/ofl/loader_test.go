@@ -15,7 +15,7 @@ import (
 
 // setupTestDB creates a fresh in-memory SQLite database for testing
 func setupLoaderTestDB(t *testing.T) *gorm.DB {
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 

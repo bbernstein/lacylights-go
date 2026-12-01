@@ -129,7 +129,7 @@ func TestOFLReplace_KeepsInstancesLinked_Integration(t *testing.T) {
 // relinked at startup to the OFL definition with its manufacturer/model, and
 // a second run is a no-op.
 func TestOrphanRepair_RelinksLegacyOrphan_Integration(t *testing.T) {
-	db, cleanup := setupUndoTestDB(t)
+	db, cleanup := setupUndoTestDBNoFK(t) // models a legacy orphan instance
 	defer cleanup()
 	ctx := context.Background()
 	fixtureRepo := repositories.NewFixtureRepository(db)

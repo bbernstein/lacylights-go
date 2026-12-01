@@ -16,7 +16,7 @@ import (
 
 // setupTestDB creates an in-memory SQLite database for testing
 func setupTestDB(t *testing.T) *gorm.DB {
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 
@@ -406,6 +406,8 @@ func TestManager_Create(t *testing.T) {
 
 	ctx := context.Background()
 	deviceID := "device-1"
+	// Parent row for the session's device (foreign keys are enforced).
+	require.NoError(t, db.Create(&models.Device{ID: deviceID, Name: "Device 1", Fingerprint: "fp-device-1"}).Error)
 	ipAddress := "192.168.1.1"
 	userAgent := "TestAgent/1.0"
 

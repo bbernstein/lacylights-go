@@ -22,11 +22,24 @@ func intPtr(i int) *int {
 	return &i
 }
 
-// setupTestDB creates an in-memory SQLite database for testing.
+// setupTestDB creates an in-memory SQLite database for testing, with foreign
+// keys enforced.
 func setupTestDB(t *testing.T) (*gorm.DB, func()) {
 	t.Helper()
+	return setupTestDBWith(t, testsupport.OpenMemoryDBWithFK)
+}
 
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+// setupTestDBNoFK is setupTestDB without foreign-key enforcement, for tests
+// that deliberately break the schema (for example drop a parent table).
+func setupTestDBNoFK(t *testing.T) (*gorm.DB, func()) {
+	t.Helper()
+	return setupTestDBWith(t, testsupport.OpenMemoryDB)
+}
+
+func setupTestDBWith(t *testing.T, open func(testing.TB, gorm.Dialector, *gorm.Config) *gorm.DB) (*gorm.DB, func()) {
+	t.Helper()
+
+	db := open(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 

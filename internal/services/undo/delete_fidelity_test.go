@@ -453,7 +453,7 @@ func TestUndo_DeleteRestore_ErrorsAreReported(t *testing.T) {
 	})
 
 	t.Run("cue effects", func(t *testing.T) {
-		db, cleanup := setupTestDB(t)
+		db, cleanup := setupTestDBNoFK(t) // drops the effects table on purpose
 		defer cleanup()
 		service := createTestService(t, db)
 		project := createTestProject(t, db)

@@ -784,6 +784,7 @@ func TestAddUserToGroupWithRole_AlreadyMember(t *testing.T) {
 func TestApproveDeviceWithGroup_WithGroupID(t *testing.T) {
 	resolver, cleanup := setupGroupAdminTestResolver(t, true)
 	defer cleanup()
+	createParentUser(t, resolver.db, "admin-user-id") // createAdminContext's user (foreign keys are enforced)
 
 	group := createTestGroup(t, resolver, "Test Group")
 	device := &models.Device{
@@ -811,6 +812,7 @@ func TestApproveDeviceWithGroup_WithGroupID(t *testing.T) {
 func TestApproveDeviceWithGroup_NoGroupID(t *testing.T) {
 	resolver, cleanup := setupGroupAdminTestResolver(t, true)
 	defer cleanup()
+	createParentUser(t, resolver.db, "admin-user-id") // createAdminContext's user (foreign keys are enforced)
 
 	device := &models.Device{
 		ID:          cuid.New(),
@@ -918,6 +920,7 @@ func TestEnsureProjectAccess_AdminHasAccess(t *testing.T) {
 	defer cleanup()
 
 	groupID := cuid.New()
+	createParentGroups(t, resolver.db, groupID) // parent row (foreign keys are enforced)
 	project := &models.Project{ID: cuid.New(), Name: "Test Project", GroupID: &groupID}
 	require.NoError(t, resolver.ProjectRepo.Create(context.Background(), project))
 
@@ -931,6 +934,7 @@ func TestEnsureProjectAccess_GroupMemberHasAccess(t *testing.T) {
 	defer cleanup()
 
 	groupID := cuid.New()
+	createParentGroups(t, resolver.db, groupID) // parent row (foreign keys are enforced)
 	project := &models.Project{ID: cuid.New(), Name: "Test Project", GroupID: &groupID}
 	require.NoError(t, resolver.ProjectRepo.Create(context.Background(), project))
 
@@ -945,6 +949,7 @@ func TestEnsureProjectAccess_NonMemberDenied(t *testing.T) {
 
 	groupID := cuid.New()
 	otherGroupID := cuid.New()
+	createParentGroups(t, resolver.db, groupID) // parent row (foreign keys are enforced)
 	project := &models.Project{ID: cuid.New(), Name: "Test Project", GroupID: &groupID}
 	require.NoError(t, resolver.ProjectRepo.Create(context.Background(), project))
 
@@ -959,6 +964,7 @@ func TestEnsureProjectAccess_UnauthenticatedDenied(t *testing.T) {
 	defer cleanup()
 
 	groupID := cuid.New()
+	createParentGroups(t, resolver.db, groupID) // parent row (foreign keys are enforced)
 	project := &models.Project{ID: cuid.New(), Name: "Test Project", GroupID: &groupID}
 	require.NoError(t, resolver.ProjectRepo.Create(context.Background(), project))
 
@@ -1051,6 +1057,7 @@ func TestGetAccessibleGroupIDs_UnauthenticatedReturnsError(t *testing.T) {
 func TestCreateUserGroup_AddsCreatorAsMember(t *testing.T) {
 	resolver, cleanup := setupGroupAdminTestResolver(t, true)
 	defer cleanup()
+	createParentUser(t, resolver.db, "admin-user-id") // createAdminContext's user (foreign keys are enforced)
 
 	ctx := createAdminContext()
 	input := generated.CreateUserGroupInput{

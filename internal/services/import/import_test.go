@@ -56,7 +56,7 @@ func TestImportStats(t *testing.T) {
 	stats := &ImportStats{
 		FixtureDefinitionsCreated: 5,
 		FixtureInstancesCreated:   10,
-		LooksCreated:             8,
+		LooksCreated:              8,
 		CueListsCreated:           2,
 		CuesCreated:               15,
 	}
@@ -418,7 +418,7 @@ func TestImportProject_ComplexExport(t *testing.T) {
 					{
 						Name:        "Cue 1",
 						CueNumber:   1.0,
-						LookRefID:  "look-1",
+						LookRefID:   "look-1",
 						FadeInTime:  2.0,
 						FadeOutTime: 1.0,
 						FollowTime:  &followTime,
@@ -514,7 +514,7 @@ func TestImportStats_AllFieldsSet(t *testing.T) {
 	stats := &ImportStats{
 		FixtureDefinitionsCreated: 10,
 		FixtureInstancesCreated:   25,
-		LooksCreated:             15,
+		LooksCreated:              15,
 		CueListsCreated:           5,
 		CuesCreated:               50,
 	}
@@ -598,7 +598,7 @@ func TestImportProject_NotesJSONParsing(t *testing.T) {
 					{
 						Name:        "Cue with Notes",
 						CueNumber:   1.5,
-						LookRefID:  "look-1",
+						LookRefID:   "look-1",
 						FadeInTime:  2.0,
 						FadeOutTime: 1.0,
 						FollowTime:  &followTime,
@@ -1124,7 +1124,7 @@ func TestExportedFixtureValue_ChannelValuesParsing(t *testing.T) {
 func setupTestDB(t *testing.T) (*gorm.DB, func()) {
 	t.Helper()
 
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 
@@ -1577,7 +1577,7 @@ func TestImportProject_Integration_WithCueLists(t *testing.T) {
 					{
 						Name:        "Cue 1",
 						CueNumber:   1.0,
-						LookRefID:  "look-1",
+						LookRefID:   "look-1",
 						FadeInTime:  2.0,
 						FadeOutTime: 1.0,
 						FollowTime:  &followTime,
@@ -1990,7 +1990,7 @@ func TestImportProject_Integration_UnknownLookInCue(t *testing.T) {
 					{
 						Name:        "Cue with unknown look",
 						CueNumber:   1.0,
-						LookRefID:  "nonexistent-look",
+						LookRefID:   "nonexistent-look",
 						FadeInTime:  2.0,
 						FadeOutTime: 1.0,
 					},
@@ -2579,21 +2579,21 @@ func TestImportProject_Integration_WithLookBoards(t *testing.T) {
 				Buttons: []export.ExportedLookBoardButton{
 					{
 						LookRefID: "look-1",
-						LayoutX:    100,
-						LayoutY:    200,
-						Width:      intPtr(150),
-						Height:     intPtr(100),
-						Color:      strPtr("#FF0000"),
-						Label:      strPtr("Look 1"),
+						LayoutX:   100,
+						LayoutY:   200,
+						Width:     intPtr(150),
+						Height:    intPtr(100),
+						Color:     strPtr("#FF0000"),
+						Label:     strPtr("Look 1"),
 					},
 					{
 						LookRefID: "look-2",
-						LayoutX:    300,
-						LayoutY:    200,
-						Width:      intPtr(150),
-						Height:     intPtr(100),
-						Color:      strPtr("#00FF00"),
-						Label:      strPtr("Look 2"),
+						LayoutX:   300,
+						LayoutY:   200,
+						Width:     intPtr(150),
+						Height:    intPtr(100),
+						Color:     strPtr("#00FF00"),
+						Label:     strPtr("Look 2"),
 					},
 				},
 			},
@@ -3075,19 +3075,19 @@ func TestImportProject_Integration_LookBoardButtonWithUnknownLook(t *testing.T) 
 				Buttons: []export.ExportedLookBoardButton{
 					{
 						LookRefID: "look-1", // Known look
-						LayoutX:    100,
-						LayoutY:    100,
-						Width:      intPtr(100),
-						Height:     intPtr(100),
-						Color:      strPtr("#FF0000"),
+						LayoutX:   100,
+						LayoutY:   100,
+						Width:     intPtr(100),
+						Height:    intPtr(100),
+						Color:     strPtr("#FF0000"),
 					},
 					{
 						LookRefID: "unknown-look", // Unknown look
-						LayoutX:    200,
-						LayoutY:    100,
-						Width:      intPtr(100),
-						Height:     intPtr(100),
-						Color:      strPtr("#00FF00"),
+						LayoutX:   200,
+						LayoutY:   100,
+						Width:     intPtr(100),
+						Height:    intPtr(100),
+						Color:     strPtr("#00FF00"),
 					},
 				},
 			},

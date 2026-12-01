@@ -11,6 +11,7 @@ import (
 
 	"github.com/bbernstein/lacylights-go/internal/config"
 	"github.com/bbernstein/lacylights-go/internal/database/models"
+	"github.com/bbernstein/lacylights-go/internal/testsupport"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -1201,12 +1202,9 @@ func TestMigrateSceneToLook_AutoMigrate_ButtonsBothExist(t *testing.T) {
 // setupGroupOwnershipDB creates a test database with the group ownership schema
 func setupGroupOwnershipDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
-	if err != nil {
-		t.Fatalf("Failed to create test database: %v", err)
-	}
 
 	// AutoMigrate the relevant tables
 	if err := db.AutoMigrate(
@@ -1359,6 +1357,11 @@ func TestMigrateGroupOwnership_AuthEnabled_ReusesExistingPersonalGroup(t *testin
 
 func TestMigrateGroupOwnership_BackfillsRoles(t *testing.T) {
 	db := setupGroupOwnershipDB(t)
+
+	// Parent rows for the members (foreign keys are enforced).
+	db.Create(&models.User{ID: "user-1", Email: "user1@test.com", Role: "USER", IsActive: true})
+	db.Create(&models.User{ID: "user-2", Email: "user2@test.com", Role: "USER", IsActive: true})
+	db.Create(&models.UserGroup{ID: "group-1", Name: "Group 1"})
 
 	// Create a user group member without a role
 	db.Exec(`INSERT INTO user_group_members (id, user_id, group_id, role) VALUES ('mem-1', 'user-1', 'group-1', '')`)

@@ -15,7 +15,7 @@ import (
 
 func setupTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 
@@ -32,13 +32,13 @@ func TestEnsureDefaultAdmin_CreatesAdminWhenNoUsers(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -113,13 +113,13 @@ func TestEnsureDefaultAdmin_NoOpWhenUsersExist(t *testing.T) {
 	}
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -151,13 +151,13 @@ func TestEnsureDefaultAdmin_NoOpWhenAuthDisabled(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           false, // Auth disabled
-		PasswordMinLength: 8,
+		Enabled:            false, // Auth disabled
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -182,13 +182,13 @@ func TestEnsureDefaultAdmin_FailsWithoutPassword(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -206,13 +206,13 @@ func TestEnsureDefaultAdmin_FailsWithShortPassword(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -346,13 +346,13 @@ func TestRegister(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -418,13 +418,13 @@ func TestRegister_DuplicateEmail(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -456,13 +456,13 @@ func TestRegister_InvalidEmail(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -495,13 +495,13 @@ func TestRegister_ShortPassword(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -523,13 +523,13 @@ func TestLogin(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -569,13 +569,13 @@ func TestLogin_InvalidCredentials(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -603,13 +603,13 @@ func TestLogin_NonexistentUser(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -627,13 +627,13 @@ func TestLogout(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -673,13 +673,13 @@ func TestChangePassword(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -719,13 +719,13 @@ func TestChangePassword_WrongOldPassword(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           true,
-		PasswordMinLength: 8,
+		Enabled:            true,
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)
@@ -753,13 +753,13 @@ func TestAuthDisabled(t *testing.T) {
 	ctx := context.Background()
 
 	service, err := NewService(Config{
-		DB:                db,
-		JWTSecret:         "test-secret-key-at-least-32-chars",
-		JWTIssuer:         "test",
-		JWTAccessTokenTTL: 15 * time.Minute,
+		DB:                 db,
+		JWTSecret:          "test-secret-key-at-least-32-chars",
+		JWTIssuer:          "test",
+		JWTAccessTokenTTL:  15 * time.Minute,
 		JWTRefreshTokenTTL: 24 * time.Hour,
-		Enabled:           false, // Auth disabled
-		PasswordMinLength: 8,
+		Enabled:            false, // Auth disabled
+		PasswordMinLength:  8,
 	})
 	if err != nil {
 		t.Fatalf("failed to create auth service: %v", err)

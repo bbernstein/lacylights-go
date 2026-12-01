@@ -18,7 +18,7 @@ import (
 // createTestDB creates an in-memory SQLite database for testing.
 func createTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{})
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{})
 
 	// Run migrations for session and user tables
 	err := db.AutoMigrate(&models.Session{}, &models.User{})
@@ -50,9 +50,30 @@ func createTestAuthService(t *testing.T, enabled bool) *auth.Service {
 	return svc
 }
 
+// ensureTestUser inserts a users row with the given ID unless one exists. It
+// is a parent row for fixtures (foreign keys are enforced).
+func ensureTestUser(t *testing.T, db *gorm.DB, id string) {
+	t.Helper()
+	if err := db.FirstOrCreate(&models.User{}, models.User{ID: id, Email: id + "@test.local", IsActive: true}).Error; err != nil {
+		t.Fatalf("failed to create parent user %s: %v", id, err)
+	}
+}
+
+// ensureTestGroups inserts a user_groups row for each ID unless one exists.
+// They are parent rows for fixtures (foreign keys are enforced).
+func ensureTestGroups(t *testing.T, db *gorm.DB, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if err := db.FirstOrCreate(&models.UserGroup{}, models.UserGroup{ID: id, Name: id}).Error; err != nil {
+			t.Fatalf("failed to create parent group %s: %v", id, err)
+		}
+	}
+}
+
 // createTestSession creates a session in the database for testing.
 func createTestSession(t *testing.T, db *gorm.DB, sessionID, userID string) {
 	t.Helper()
+	ensureTestUser(t, db, userID) // parent row (foreign keys are enforced)
 	sess := &models.Session{
 		ID:             sessionID,
 		UserID:         userID,
@@ -811,7 +832,7 @@ func TestContextKeys(t *testing.T) {
 // createTestDBWithDevice creates a test database with Device model migrated.
 func createTestDBWithDevice(t *testing.T) *gorm.DB {
 	t.Helper()
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{})
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{})
 
 	// Run migrations for all required tables including group membership tables
 	err := db.AutoMigrate(
@@ -1578,6 +1599,10 @@ func TestLoadUserGroupMemberships(t *testing.T) {
 		authSvc, _ := createTestAuthServiceWithDeviceAuth(t, true, true)
 		mw := NewAuthMiddlewareWithDB(authSvc, db)
 
+		// Parent rows for the memberships (foreign keys are enforced).
+		ensureTestUser(t, db, "user-1")
+		ensureTestGroups(t, db, "group-1", "group-2")
+
 		// Create group memberships
 		members := []models.UserGroupMember{
 			{ID: "m1", UserID: "user-1", GroupID: "group-1", Role: "MEMBER"},
@@ -1664,6 +1689,10 @@ func TestLoadDeviceGroupMemberships(t *testing.T) {
 		authSvc, _ := createTestAuthServiceWithDeviceAuth(t, true, true)
 		mw := NewAuthMiddlewareWithDB(authSvc, db)
 
+		// Parent rows for the memberships (foreign keys are enforced).
+		createTestDevice(t, db, "device-1", "fp-device-1", models.DeviceStatusApproved, models.DevicePermissionsOperator)
+		ensureTestGroups(t, db, "group-1", "group-2")
+
 		// Create device group memberships
 		members := []models.DeviceGroupMember{
 			{ID: "dgm1", DeviceID: "device-1", GroupID: "group-1"},
@@ -1747,6 +1776,7 @@ func TestAuthenticate_DeviceWithGroupMemberships(t *testing.T) {
 	createTestDevice(t, db, "device-grp", "fp-groups", models.DeviceStatusApproved, models.DevicePermissionsOperator)
 
 	// Create device group memberships
+	ensureTestGroups(t, db, "group-a", "group-b") // parent rows (foreign keys are enforced)
 	for _, dgm := range []models.DeviceGroupMember{
 		{ID: "dgm-1", DeviceID: "device-grp", GroupID: "group-a"},
 		{ID: "dgm-2", DeviceID: "device-grp", GroupID: "group-b"},
@@ -1898,6 +1928,8 @@ func TestAuthenticate_JWTPriorityOverDevice_GroupMemberships(t *testing.T) {
 	createTestDevice(t, db, "device-grp-jwt", "fp-grp-jwt", models.DeviceStatusApproved, models.DevicePermissionsOperator)
 
 	// Create device group memberships (different from user groups)
+	// Parent group rows (foreign keys are enforced).
+	ensureTestGroups(t, db, "device-group-a", "device-group-b", "user-group-x", "user-group-y")
 	for _, dgm := range []models.DeviceGroupMember{
 		{ID: "dgm-jwt-1", DeviceID: "device-grp-jwt", GroupID: "device-group-a"},
 		{ID: "dgm-jwt-2", DeviceID: "device-grp-jwt", GroupID: "device-group-b"},
@@ -1982,6 +2014,7 @@ func TestAuthenticate_UserWithGroupMemberships(t *testing.T) {
 	createTestSession(t, db, "sess-grp", "user-grp")
 
 	// Create user group memberships
+	ensureTestGroups(t, db, "group-x", "group-y") // parent rows (foreign keys are enforced)
 	for _, ugm := range []models.UserGroupMember{
 		{ID: "ugm-1", UserID: "user-grp", GroupID: "group-x", Role: "MEMBER"},
 		{ID: "ugm-2", UserID: "user-grp", GroupID: "group-y", Role: "GROUP_ADMIN"},

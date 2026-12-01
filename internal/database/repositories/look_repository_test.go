@@ -142,6 +142,7 @@ func TestLookRepository_FindByIDs(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	repo := NewLookRepository(testDB.DB)
+	mustCreate(t, testDB.DB, &models.Project{ID: "p1", Name: "p1"}) // parent row (FKs enforced)
 
 	mk := func(name string) *models.Look {
 		l := &models.Look{ProjectID: "p1", Name: name}
@@ -174,6 +175,14 @@ func TestLookRepository_UpdateAndReplaceFixtureValues(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	repo := NewLookRepository(testDB.DB)
+	// Parent rows: the project and the fixtures the values point at (FKs enforced).
+	mustCreate(t, testDB.DB,
+		&models.Project{ID: "p1", Name: "p1"},
+		&models.FixtureDefinition{ID: "def-1", RefID: "def-1", Manufacturer: "Generic", Model: "Dimmer", Type: "DIMMER"},
+	)
+	for _, id := range []string{"fix-a", "fix-b", "fix-c"} {
+		mustCreate(t, testDB.DB, &models.FixtureInstance{ID: id, RefID: id, ProjectID: "p1", DefinitionID: "def-1", Name: id})
+	}
 
 	look := &models.Look{ProjectID: "p1", Name: "Original", RefID: "L1"}
 	if err := repo.CreateWithFixtureValues(ctx, look, []models.FixtureValue{

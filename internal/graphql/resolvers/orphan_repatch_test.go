@@ -17,7 +17,7 @@ import (
 // channel offsets, so every channel must keep its DMX address
 // (StartChannel + offset).
 func TestUpdateFixtureInstance_RepatchRepairedOrphanKeepsDMXAddresses(t *testing.T) {
-	_, resolver, cleanup := testSetup(t)
+	_, resolver, cleanup := testSetupNoFK(t) // seeds a legacy orphan instance
 	defer cleanup()
 	ctx := context.Background()
 

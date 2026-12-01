@@ -464,6 +464,7 @@ func TestRegisterDevice_ConflictRowVanishedReturnsError(t *testing.T) {
 func TestApproveDevice_Success(t *testing.T) {
 	resolver, cleanup := setupDeviceAuthTestResolver(t, true, true)
 	defer cleanup()
+	createParentUser(t, resolver.db, "admin-user-id") // createAdminContext's user (foreign keys are enforced)
 
 	// Create a pending device
 	device := models.Device{
@@ -791,6 +792,7 @@ func TestUpdateDevicePermissions_AuthDisabled(t *testing.T) {
 func TestApproveDevice_WithDefaultUser(t *testing.T) {
 	resolver, cleanup := setupDeviceAuthTestResolver(t, true, true)
 	defer cleanup()
+	createParentUser(t, resolver.db, "admin-user-id") // createAdminContext's user (foreign keys are enforced)
 
 	// Create a user to be the default user
 	defaultUserName := "Default User"
@@ -1079,6 +1081,7 @@ func TestUpdateDevice_Permissions(t *testing.T) {
 func TestUpdateDevice_IsAuthorized_SyncsStatus(t *testing.T) {
 	resolver, cleanup := setupDeviceAuthTestResolver(t, true, true)
 	defer cleanup()
+	createParentUser(t, resolver.db, "admin-user-id") // createAdminContext's user (foreign keys are enforced)
 
 	// Create an approved device
 	device := models.Device{
