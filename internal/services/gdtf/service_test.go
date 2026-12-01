@@ -347,3 +347,45 @@ func TestImport_ConcurrentSameFixtureTypeCreatesOne(t *testing.T) {
 		t.Errorf("created = %d, want 1 (statuses %v)", created, statuses)
 	}
 }
+
+// TestImport_UpdateKeepsModeIDsByName pins that a GDTF re-import keeps the ID
+// of every mode whose name survives (as OFL updates and
+// updateFixtureDefinition do), so a client holding a mode ID from before the
+// re-import still resolves it; a renamed mode gets a fresh ID.
+func TestImport_UpdateKeepsModeIDsByName(t *testing.T) {
+	s, db := setupService(t)
+	original := readTestdata(t, "rgbw_par.xml")
+	created := importOne(t, s, "TestPar.gdtf", original, Options{})
+	if created.Status != StatusCreated {
+		t.Fatalf("create: %s %s", created.Status, created.Error)
+	}
+	defID := created.Definition.ID
+	modeIDs := func() map[string]string {
+		var modes []models.FixtureMode
+		if err := db.DB.Where("definition_id = ?", defID).Find(&modes).Error; err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, m := range modes {
+			out[m.Name] = m.ID
+		}
+		return out
+	}
+	before := modeIDs()
+	if before["6ch"] == "" || before["4ch"] == "" {
+		t.Fatalf("modes before = %v", before)
+	}
+
+	changed := strings.Replace(original, `<DMXMode Name="4ch"`, `<DMXMode Name="4ch RGBW"`, 1)
+	updated := importOne(t, s, "TestPar.gdtf", changed, Options{OnExisting: OnExistingUpdate})
+	if updated.Status != StatusUpdated {
+		t.Fatalf("update: %s %s", updated.Status, updated.Error)
+	}
+	after := modeIDs()
+	if after["6ch"] != before["6ch"] {
+		t.Errorf("6ch mode ID = %s, want kept %s", after["6ch"], before["6ch"])
+	}
+	if id := after["4ch RGBW"]; id == "" || id == before["4ch"] {
+		t.Errorf("4ch RGBW mode ID = %q, want a fresh ID (old 4ch %s)", id, before["4ch"])
+	}
+}

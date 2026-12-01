@@ -113,6 +113,17 @@ The fade engine (`internal/services/fade/`) handles smooth DMX transitions:
 - Startup: `migrations.BackfillFixtureSources` classifies pre-source rows once (settings flag
   `fixture_source_backfill`), then `ofl.ReclassifyLegacyImportsFromBundle` moves hashless legacy
   OFL rows to OFL when their channels match the embedded bundle (flag `ofl_legacy_source_backfill`).
+  `migrations.RepairOrphanedFixtureDefinitions` runs on every start and relinks or rehydrates instances whose definition is missing.
+  It runs after the OFL first-run import (`loadOFLThenRepairOrphans` in `cmd/server`), so an empty
+  library is imported before orphans are matched; if that import is needed but fails or adds no rows,
+  the repair waits for a later start (stubs would make the table non-empty and stop the import from being retried).
+  With `OFL_IMPORT_ENABLED=false` there is no first-run import, so the repair always runs, even on an empty table.
+  It is the one deliberate exception to the precedence rule above: the orphans it repairs were left
+  by the old OFL replace/update code, so its manufacturer/model relink ranks OFL rows first, then a
+  row with the instance's mode, and only then the `fixture_source_precedence` order (validated the
+  same way, so an invalid stored value means the default order, while a database error reading it
+  rolls the repair back and is logged). It uses raw SQL because
+  `migrations` cannot import `repositories`.
 - Definition mutation auth (auth enabled only): create/bulkCreate/importOFLFixture (incl. replace)/importGdtfFixtures
   require authentication (user or approved device); update/bulkUpdate/delete/bulkDelete/triggerOFLImport/cancelOFLImport
   and setFixtureSourcePrecedence require admin. updateSetting/updateRepository/updateAllRepositories are admin-only;
