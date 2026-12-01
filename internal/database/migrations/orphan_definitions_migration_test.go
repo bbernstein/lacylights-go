@@ -665,3 +665,63 @@ func TestRepairOrphans_InvalidStoredPrecedenceUsesDefault(t *testing.T) {
 		})
 	}
 }
+
+// Legacy instance_channels can hold two channels at one offset (the table has
+// no unique offset index). The stub mode must keep one channel per offset, or
+// the legacy UNIQUE (mode_id, offset) index fails the whole repair on every
+// start and no orphan is ever repaired.
+func TestRepairOrphans_DuplicateInstanceOffsetsDoNotBlockRepair(t *testing.T) {
+	db := openRepairTestDB(t)
+	if err := db.Exec(`CREATE UNIQUE INDEX mode_channels_mode_id_offset_key ON mode_channels("mode_id", "offset")`).Error; err != nil {
+		t.Fatalf("legacy index: %v", err)
+	}
+	seedProject(t, db, "p1")
+	seedInstance(t, db, "fi1", "p1", "gone", "Chauvet", "SlimPAR", "3ch")
+	chans := []models.InstanceChannel{
+		{ID: "ic1", FixtureID: "fi1", Offset: 0, Name: "Red", Type: "RED", MaxValue: 255},
+		{ID: "ic2", FixtureID: "fi1", Offset: 1, Name: "Green", Type: "GREEN", MaxValue: 255},
+		{ID: "ic3", FixtureID: "fi1", Offset: 1, Name: "Green dup", Type: "GREEN", MaxValue: 255},
+	}
+	for i := range chans {
+		mustCreate(t, db, &chans[i])
+	}
+	// A second, healthy orphan in the same run must be repaired too.
+	seedInstance(t, db, "fi2", "p1", "gone2", "Chauvet", "Rogue", "")
+
+	rep, err := RepairOrphanedFixtureDefinitions(db)
+	if err != nil {
+		t.Fatalf("repair failed on duplicate instance offsets: %v", err)
+	}
+	if rep.Rehydrated != 2 {
+		t.Fatalf("report = %+v, want Rehydrated=2", rep)
+	}
+	if n := countRows(t, db, "channel_definitions", "definition_id = ?", "gone"); n != 3 {
+		t.Errorf("stub channels = %d, want 3 (every instance channel kept)", n)
+	}
+	var modes []models.FixtureMode
+	if err := db.Preload("ModeChannels").Where("definition_id = ?", "gone").Find(&modes).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(modes) != 1 || modes[0].ChannelCount != 2 || len(modes[0].ModeChannels) != 2 {
+		t.Fatalf("stub modes = %+v, want one mode with 2 mode channels (one per offset)", modes)
+	}
+	var green models.ChannelDefinition
+	if err := db.First(&green, "definition_id = ? AND name = ?", "gone", "Green").Error; err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, mc := range modes[0].ModeChannels {
+		if mc.Offset == 1 {
+			found = mc.ChannelID == green.ID
+		}
+	}
+	if !found {
+		t.Errorf("offset 1 mode channel should reference the first channel at that offset (Green)")
+	}
+	if got := instanceDefID(t, db, "fi2"); got != "gone2" {
+		t.Errorf("second orphan instance definition = %q, want stub gone2", got)
+	}
+	if n := countRows(t, db, "fixture_definitions", "id = ?", "gone2"); n != 1 {
+		t.Errorf("second orphan stub missing")
+	}
+}

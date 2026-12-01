@@ -161,6 +161,32 @@ func TestUpdateFixtureDefinition_RemapsModeChannelsByName(t *testing.T) {
 	}
 }
 
+// The omitted-modes remap deletes and re-inserts the kept modes, so every
+// mode column it does not recompute (short_name) must survive.
+func TestUpdateFixtureDefinition_RemapKeepsModeShortName(t *testing.T) {
+	_, resolver, cleanup := testSetup(t)
+	defer cleanup()
+	db := resolver.db
+	def, mode := seedDefinitionWithMode(t, resolver)
+	if err := db.Model(&models.FixtureMode{}).Where("id = ?", mode.ID).Update("short_name", "m-short").Error; err != nil {
+		t.Fatalf("set short_name: %v", err)
+	}
+
+	_, err := (&mutationResolver{resolver}).UpdateFixtureDefinition(context.Background(), def.ID,
+		defInput("Acme", "Par", []string{"Dimmer", "Green"}, graphql.Omittable[[]*generated.CreateModeInput]{}))
+	if err != nil {
+		t.Fatalf("UpdateFixtureDefinition: %v", err)
+	}
+
+	modes := loadModes(t, db, def.ID)
+	if len(modes) != 1 || modes[0].ID != mode.ID {
+		t.Fatalf("modes = %+v, want mode M with ID %s", modes, mode.ID)
+	}
+	if modes[0].ShortName == nil || *modes[0].ShortName != "m-short" {
+		t.Errorf("short_name = %v, want m-short", modes[0].ShortName)
+	}
+}
+
 func TestUpdateFixtureDefinition_DuplicateModeNamesDoNotCollide(t *testing.T) {
 	_, resolver, cleanup := testSetup(t)
 	defer cleanup()

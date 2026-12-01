@@ -311,6 +311,20 @@ func rehydrateStub(tx *gorm.DB, orphanID string, r orphanRepresentative, rep *Or
 	if modeName == "" {
 		return nil
 	}
+	// instance_channels has no unique offset index, so legacy data can hold
+	// two channels at one offset. The legacy UNIQUE (mode_id, offset) index
+	// would then fail the whole repair transaction on every start. Keep the
+	// first channel per offset in the mode (channels are ordered by offset,
+	// then id); every channel still becomes a definition channel.
+	modeChs := make([]models.ChannelDefinition, 0, len(channels))
+	seenOffset := make(map[int]bool, len(channels))
+	for _, ch := range channels {
+		if seenOffset[ch.Offset] {
+			continue
+		}
+		seenOffset[ch.Offset] = true
+		modeChs = append(modeChs, ch)
+	}
 	// A mode of that name may survive with no surviving channels (the old
 	// DeleteFixtureDefinition left modes and mode_channels behind). Creating
 	// another would clash with the legacy UNIQUE (definition_id, name) index,
@@ -330,22 +344,22 @@ func rehydrateStub(tx *gorm.DB, orphanID string, r orphanRepresentative, rep *Or
 		}
 		rep.DeletedModeChannels += int(res.RowsAffected)
 		if err := tx.Model(&models.FixtureMode{}).Where("id = ?", mode.ID).
-			Update("channel_count", len(channels)).Error; err != nil {
+			Update("channel_count", len(modeChs)).Error; err != nil {
 			return fmt.Errorf("update surviving mode channel_count: %w", err)
 		}
 	} else {
 		mode = models.FixtureMode{
 			ID:           cuid.New(),
 			Name:         modeName,
-			ChannelCount: len(channels),
+			ChannelCount: len(modeChs),
 			DefinitionID: orphanID,
 		}
 		if err := tx.Create(&mode).Error; err != nil {
 			return fmt.Errorf("create stub mode: %w", err)
 		}
 	}
-	modeChannels := make([]models.ModeChannel, 0, len(channels))
-	for _, ch := range channels {
+	modeChannels := make([]models.ModeChannel, 0, len(modeChs))
+	for _, ch := range modeChs {
 		modeChannels = append(modeChannels, models.ModeChannel{ID: cuid.New(), ModeID: mode.ID, ChannelID: ch.ID, Offset: ch.Offset})
 	}
 	if len(modeChannels) > 0 {
