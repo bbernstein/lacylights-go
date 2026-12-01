@@ -68,7 +68,10 @@ func VacuumInto(db *gorm.DB, destPath string) error {
 // schema, deletes or NULLs violating rows, and writes the completion flag
 // when nothing is left. A backup failure or any SQL error changes nothing
 // and is returned with Enforce false. Unrepairable violations are not an
-// error: they are returned in Unresolved, with Enforce false.
+// error: they are returned in Unresolved, with Enforce false. In that case
+// the transaction still commits the normalization and the repairs it could
+// make (the backup holds the prior state); only the completion flag is not
+// written.
 func EnforceForeignKeys(db *gorm.DB, dbPath string, opts EnforceOptions) (ForeignKeyReport, error) {
 	var report ForeignKeyReport
 	if opts.Now == nil {
@@ -142,7 +145,7 @@ func EnforceForeignKeys(db *gorm.DB, dbPath string, opts EnforceOptions) (Foreig
 // exists). The copy is written to <dest>.partial, synced, and renamed, so a
 // crash never leaves a file that looks like a finished backup.
 func backupBeforeEnforcing(db *gorm.DB, dbPath string, opts EnforceOptions) (string, error) {
-	inMemory, err := isInMemory(db)
+	inMemory, err := IsInMemory(db)
 	if err != nil {
 		return "", err
 	}
@@ -235,11 +238,11 @@ func existingBackups(dbPath string) (finished, partials []string, err error) {
 	return finished, partials, nil
 }
 
-// isInMemory reports whether db's main schema is an in-memory (or temp)
+// IsInMemory reports whether db's main schema is an in-memory (or temp)
 // database: PRAGMA database_list gives it an empty file name. The
 // connection is checked, not the path, because PathFromURL strips
 // ?mode=memory.
-func isInMemory(db *gorm.DB) (bool, error) {
+func IsInMemory(db *gorm.DB) (bool, error) {
 	rows, err := db.Raw("PRAGMA database_list").Rows()
 	if err != nil {
 		return false, fmt.Errorf("read PRAGMA database_list: %w", err)

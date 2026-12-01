@@ -1052,3 +1052,60 @@ func TestManager_GetByTokenHash_DoesNotCacheForUserInvalidatedDuringRead(t *test
 
 	assert.Equal(t, 0, manager.cache.Size())
 }
+
+// A session read that starts after LogoutAll cleared the cache but before the
+// DB delete commits must not be cached: the cache is invalidated again after
+// the delete, so the read's start time is before the last invalidation.
+func TestManager_DeleteByUserID_DoesNotRecacheSessionReadBeforeDBDelete(t *testing.T) {
+	// No default transaction around Delete, so the read below can use the
+	// single pooled connection from inside the delete callback.
+	db := setupTestDB(t).Session(&gorm.Session{SkipDefaultTransaction: true})
+	const userID = "user-race-logout-all"
+	createTestUser(t, db, userID, "race-logout-all@example.com", "USER")
+
+	manager := NewManager(db, ManagerConfig{CacheMaxSize: 100, CacheTTL: 5 * time.Minute})
+	defer manager.cache.Stop()
+
+	ctx := context.Background()
+	info, err := manager.Create(ctx, CreateSessionInput{
+		UserID:    userID,
+		Email:     "race-logout-all@example.com",
+		Role:      "USER",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	manager.cache.Clear()
+
+	// Simulate a request that misses the cache and reads the session row
+	// after LogoutAll cleared the cache but before the row is deleted.
+	var readErr error
+	var readCached *CachedSession
+	reads := 0
+	require.NoError(t, db.Callback().Delete().Before("gorm:delete").Register("test:read-during-logout-all", func(*gorm.DB) {
+		reads++
+		readCached, readErr = manager.GetByTokenHash(ctx, info.TokenHash)
+	}))
+
+	require.NoError(t, manager.DeleteByUserID(ctx, userID))
+	require.Equal(t, 1, reads)
+	require.NoError(t, readErr)
+	require.NotNil(t, readCached, "the read must see the row that is not yet deleted")
+
+	_, ok := manager.cache.Get(info.TokenHash)
+	assert.False(t, ok, "a session read before the DB delete must not stay cached after LogoutAll")
+	assert.Equal(t, 0, manager.cache.Size())
+}
+
+func TestManager_DeleteByUserID_ReturnsDBError(t *testing.T) {
+	db := setupTestDB(t)
+	manager := NewManager(db, ManagerConfig{CacheMaxSize: 100, CacheTTL: 5 * time.Minute})
+	defer manager.cache.Stop()
+
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, sqlDB.Close())
+
+	err = manager.DeleteByUserID(context.Background(), "user-1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "database is closed")
+}

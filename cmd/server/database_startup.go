@@ -33,15 +33,20 @@ type oflLoaderFactory func(db *gorm.DB) oflFirstRunLoader
 //  2. runSchemaMigrations.
 //  3. loadOFLThenRepairOrphans.
 //  4. migrations.EnforceForeignKeys (backup, normalization, cleanup).
-//  5. If the database is clean, close it and Connect with ForeignKeys on.
+//  5. If the database is clean and on disk, close it and Connect with
+//     ForeignKeys on. An in-memory database keeps its FK-off connection,
+//     because closing it would destroy it.
 //
 // Every AutoMigrate / table rebuild / DROP TABLE belongs in
 // runSchemaMigrations: it runs before the FK-on reconnect.
 //
-// The server never boot-loops on the foreign-key step. A backup failure, an
-// SQL error, unresolved violations or a failed FK-on reconnect is logged as a
-// WARNING and the FK-off connection is returned. prepareDatabase returns an
-// error only when the first Connect or runSchemaMigrations fails.
+// The foreign-key step itself never fails startup. A backup failure, an SQL
+// error, unresolved violations, an in-memory database or a failed FK-on
+// reconnect is logged as a WARNING and an FK-off connection is returned.
+// prepareDatabase returns an error only when a Connect with foreign keys OFF
+// fails (the first one, or the fallback after a failed FK-on reconnect) or
+// runSchemaMigrations fails; those are the same failures that stopped
+// startup before foreign keys were enforced.
 func prepareDatabase(cfg *config.Config, newLoader oflLoaderFactory) (*gorm.DB, error) {
 	dbCfg := database.Config{
 		URL:         cfg.DatabaseURL,
@@ -74,6 +79,18 @@ func prepareDatabase(cfg *config.Config, newLoader oflLoaderFactory) (*gorm.DB, 
 	if !report.Enforce {
 		total, summary := summarizeUnresolved(report.Unresolved)
 		log.Printf("WARNING: %d foreign-key violation(s) could not be repaired (%s); starting with foreign-key enforcement OFF", total, summary)
+		return db, nil
+	}
+
+	// Closing an in-memory database destroys it, and the FK-on reconnect
+	// would open a new, empty one. Keep the migrated FK-off connection.
+	inMemory, err := migrations.IsInMemory(db)
+	if err != nil {
+		log.Printf("WARNING: foreign-key migration failed: %v; starting with foreign-key enforcement OFF", err)
+		return db, nil
+	}
+	if inMemory {
+		log.Printf("WARNING: foreign-key migration failed: in-memory database: a reconnect would open a new, empty database; starting with foreign-key enforcement OFF")
 		return db, nil
 	}
 
@@ -161,7 +178,7 @@ func runSchemaMigrations(db *gorm.DB) error {
 		&models.UserGroup{},
 		&models.AuthSetting{},
 	); err != nil {
-		return fmt.Errorf("Failed to migrate database: %v", err) //nolint:staticcheck // ST1005: the exact text main logged with log.Fatalf
+		return fmt.Errorf("Failed to migrate database: %w", err) //nolint:staticcheck // ST1005: the exact text main logged with log.Fatalf
 	}
 
 	// GORM SQLite migrator bug workaround:
@@ -225,7 +242,7 @@ func runSchemaMigrations(db *gorm.DB) error {
 
 		if needsMigration {
 			if err := db.AutoMigrate(t.model); err != nil {
-				return fmt.Errorf("Failed to migrate %s: %v", t.table, err) //nolint:staticcheck // ST1005: the exact text main logged with log.Fatalf
+				return fmt.Errorf("Failed to migrate %s: %w", t.table, err) //nolint:staticcheck // ST1005: the exact text main logged with log.Fatalf
 			}
 		}
 	}
@@ -252,15 +269,15 @@ func runSchemaMigrations(db *gorm.DB) error {
 	// otherwise duplicate empty strings would violate the constraint.
 	// Both functions are idempotent.
 	if err := migrations.BackfillRefIDs(db); err != nil {
-		return fmt.Errorf("Failed to backfill ref_ids: %v", err) //nolint:staticcheck // ST1005: the exact text main logged with log.Fatalf
+		return fmt.Errorf("Failed to backfill ref_ids: %w", err) //nolint:staticcheck // ST1005: the exact text main logged with log.Fatalf
 	}
 	if err := migrations.CreateRefIDIndexes(db); err != nil {
-		return fmt.Errorf("Failed to create ref_id indexes: %v", err) //nolint:staticcheck // ST1005: the exact text main logged with log.Fatalf
+		return fmt.Errorf("Failed to create ref_id indexes: %w", err) //nolint:staticcheck // ST1005: the exact text main logged with log.Fatalf
 	}
 
 	// Classify fixture definitions created before the source column existed.
 	if err := migrations.BackfillFixtureSources(db); err != nil {
-		return fmt.Errorf("Failed to backfill fixture sources: %v", err) //nolint:staticcheck // ST1005: the exact text main logged with log.Fatalf
+		return fmt.Errorf("Failed to backfill fixture sources: %w", err) //nolint:staticcheck // ST1005: the exact text main logged with log.Fatalf
 	}
 	// Definitions from the original OFL startup loader carry no OFL hash;
 	// match them against the embedded OFL bundle to restore their source.

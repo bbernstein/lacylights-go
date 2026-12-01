@@ -193,7 +193,15 @@ func (m *Manager) DeleteByUserID(ctx context.Context, userID string) error {
 	m.cache.DeleteByUserID(userID)
 
 	// Delete from database
-	return m.db.WithContext(ctx).Delete(&models.Session{}, "user_id = ?", userID).Error
+	if err := m.db.WithContext(ctx).Delete(&models.Session{}, "user_id = ?", userID).Error; err != nil {
+		return err
+	}
+
+	// Invalidate again after the delete: a read that missed the cache and
+	// loaded a session row before the delete committed started before this
+	// invalidation, so SetIfNotInvalidatedSince will not cache it (go#136).
+	m.cache.DeleteByUserID(userID)
+	return nil
 }
 
 // DeleteExpired removes all expired sessions from the database.

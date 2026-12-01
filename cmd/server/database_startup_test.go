@@ -469,3 +469,19 @@ func TestPrepareDatabase_FirstConnectFailure_ReturnsError(t *testing.T) {
 	assert.Nil(t, db)
 	assert.Equal(t, "Failed to connect to database: disk unavailable", err.Error())
 }
+
+// A shared in-memory DATABASE_URL must keep the schema that the first phase
+// migrated. Closing the pool would destroy the shared in-memory database and
+// the FK-on reconnect would open a new, empty one, so startup keeps the
+// FK-off connection and logs a WARNING instead.
+func TestPrepareDatabase_InMemory_KeepsSchemaForeignKeysOff(t *testing.T) {
+	cfg := &config.Config{DatabaseURL: "file::memory:?cache=shared", Env: "test"}
+	logs := captureStartupLog(t)
+
+	db := bootDatabase(t, cfg)
+
+	assert.Equal(t, 0, foreignKeysPragma(t, db))
+	assert.Equal(t, int64(0), countWhere(t, db, "SELECT count(*) FROM projects"))
+	assert.Contains(t, logs.String(), "WARNING: foreign-key migration failed: in-memory database: a reconnect would open a new, empty database; starting with foreign-key enforcement OFF")
+	assert.NotContains(t, logs.String(), "Foreign key enforcement ON")
+}

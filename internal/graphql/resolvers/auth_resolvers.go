@@ -400,9 +400,10 @@ var userOwnedModels = []any{
 // sessions are dropped after commit.
 //
 // Concurrent logins and session reads cannot bring a deleted user's session
-// back (go#136): with foreign keys on, a login that races the delete fails on
-// sessions.user_id, and the session cache refuses to re-cache any session
-// that was read from the database before LogoutAll ran
+// back (go#136): when foreign keys are enforced, a login that races the
+// delete fails on sessions.user_id (in the FK-off fallback boot mode it does
+// not), and the session cache refuses to re-cache any session that was read
+// from the database before LogoutAll finished
 // (session.Cache.SetIfNotInvalidatedSince).
 func (r *Resolver) deleteUser(ctx context.Context, id string) (bool, error) {
 	if err := r.requireAdmin(ctx); err != nil {
