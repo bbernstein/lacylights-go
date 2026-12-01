@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
+	"strings"
 	"testing"
 
 	"github.com/bbernstein/lacylights-go/internal/database/migrations"
@@ -12,19 +15,24 @@ import (
 )
 
 // fakeOFLLoader stands in for ofl.Loader. NeedsImport mirrors the real one
-// (true when the definitions table is empty) unless needsErr is set. LoadAll
-// creates the definitions in library and then returns loadErr.
+// (true when the definitions table is empty) unless needsErr is set, or
+// needsErrAfterLoad is set and LoadAll has run. LoadAll creates the
+// definitions in library and then returns loadErr.
 type fakeOFLLoader struct {
-	db          *gorm.DB
-	needsErr    error
-	loadErr     error
-	library     []models.FixtureDefinition
-	loadAllRuns int
+	db                *gorm.DB
+	needsErr          error
+	needsErrAfterLoad error
+	loadErr           error
+	library           []models.FixtureDefinition
+	loadAllRuns       int
 }
 
 func (f *fakeOFLLoader) NeedsImport(_ context.Context) (bool, error) {
 	if f.needsErr != nil {
 		return false, f.needsErr
+	}
+	if f.loadAllRuns > 0 && f.needsErrAfterLoad != nil {
+		return false, f.needsErrAfterLoad
 	}
 	var n int64
 	if err := f.db.Model(&models.FixtureDefinition{}).Count(&n).Error; err != nil {
@@ -144,6 +152,43 @@ func TestLoadOFLThenRepairOrphans_DefersRepairWhenImportFails(t *testing.T) {
 	}
 }
 
+// When the first-run import succeeds but adds no definitions (no fixture
+// files it recognises, or every per-fixture import failed), the repair waits
+// too: stubs would make the table non-empty and stop the import from ever
+// being retried.
+func TestLoadOFLThenRepairOrphans_DefersRepairWhenImportAddsNothing(t *testing.T) {
+	db := setupStartupRepairDB(t)
+	loader := &fakeOFLLoader{db: db}
+
+	loadOFLThenRepairOrphans(context.Background(), db, loader)
+
+	if loader.loadAllRuns != 1 {
+		t.Fatalf("LoadAll runs = %d, want 1", loader.loadAllRuns)
+	}
+	if got := instanceDefinitionID(t, db); got != "gone-def" {
+		t.Errorf("instance definition_id = %q, want gone-def (repair deferred)", got)
+	}
+	if n := countDefinitions(t, db, ""); n != 0 {
+		t.Errorf("definitions = %d, want 0 so the next start retries the import", n)
+	}
+}
+
+// When the table cannot be re-checked after a first-run import, the repair
+// waits for a later start.
+func TestLoadOFLThenRepairOrphans_DefersRepairWhenRecheckFails(t *testing.T) {
+	db := setupStartupRepairDB(t)
+	loader := &fakeOFLLoader{db: db, needsErrAfterLoad: errors.New("db locked")}
+
+	loadOFLThenRepairOrphans(context.Background(), db, loader)
+
+	if got := instanceDefinitionID(t, db); got != "gone-def" {
+		t.Errorf("instance definition_id = %q, want gone-def (repair deferred)", got)
+	}
+	if n := countDefinitions(t, db, ""); n != 0 {
+		t.Errorf("definitions = %d, want 0 (repair deferred)", n)
+	}
+}
+
 // When it cannot be checked whether the first-run import is needed, the
 // repair waits for a later start too.
 func TestLoadOFLThenRepairOrphans_DefersRepairWhenCheckFails(t *testing.T) {
@@ -213,5 +258,27 @@ func TestLoadOFLThenRepairOrphans_RepairErrorIsLogged(t *testing.T) {
 	}
 	if n := countDefinitions(t, db, ""); n != 0 {
 		t.Errorf("definitions = %d, want 0 (repair rolled back)", n)
+	}
+}
+
+// A repair error is written to the log as a warning.
+func TestLoadOFLThenRepairOrphans_RepairErrorLogsWarning(t *testing.T) {
+	db := setupStartupRepairDB(t)
+	if err := db.Exec(`DROP TABLE settings`).Error; err != nil {
+		t.Fatalf("drop settings: %v", err)
+	}
+	if err := db.Exec(`CREATE TABLE settings (id TEXT PRIMARY KEY)`).Error; err != nil {
+		t.Fatalf("recreate settings: %v", err)
+	}
+	var buf bytes.Buffer
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) })
+
+	loadOFLThenRepairOrphans(context.Background(), db, nil)
+
+	if !strings.Contains(buf.String(), "Warning: orphan fixture definition repair failed") {
+		t.Errorf("log = %q, want the repair-failed warning", buf.String())
 	}
 }

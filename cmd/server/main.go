@@ -461,8 +461,9 @@ type oflFirstRunLoader interface {
 // into a SYNTHESIZED stub; the table would then no longer be empty, so the
 // first-run import would never run and the orphans would never be relinked
 // to library rows. For the same reason, when the first-run import is needed
-// (or that cannot be checked) and fails, the repair waits for a later start,
-// which retries the import while the table is still empty.
+// (or that cannot be checked) and fails or adds no rows, the repair waits
+// for a later start, which retries the import while the table is still
+// empty.
 func loadOFLThenRepairOrphans(ctx context.Context, db *gorm.DB, loader oflFirstRunLoader) {
 	if loader != nil {
 		needsImport, err := loader.NeedsImport(ctx)
@@ -481,6 +482,17 @@ func loadOFLThenRepairOrphans(ctx context.Context, db *gorm.DB, loader oflFirstR
 				return
 			}
 			log.Printf("✅ OFL import complete: %d fixtures imported", status.SuccessfulImports)
+			// LoadAll can succeed without adding a row (no fixture files it
+			// recognises, or every per-fixture import failed). A repair now
+			// would fill the table with stubs, and the import would never be
+			// retried, so wait while the table is still empty.
+			if stillEmpty, err := loader.NeedsImport(ctx); err != nil || stillEmpty {
+				if err != nil {
+					log.Printf("Warning: failed to re-check fixture definitions after OFL import: %v", err)
+				}
+				log.Println("Orphan fixture definition repair deferred until the Open Fixture Library import adds fixture definitions")
+				return
+			}
 		default:
 			count, _ := repositories.NewFixtureRepository(db).CountDefinitions(ctx)
 			log.Printf("📋 Found %d fixture definitions in database", count)
