@@ -210,9 +210,15 @@ func (m *AuthMiddleware) authenticateCredentials(ctx context.Context, token, fin
 				role := mapDevicePermissionsToRole(device.Permissions)
 				ctx = context.WithValue(ctx, ContextKeyUserRole, role)
 
+				// Always set the user ID, to "" when the device has no default
+				// user: a WebSocket upgrade may already carry another device's
+				// default user, which must not survive under this device's role
+				// and groups. ("" reads the same as unset for every caller.)
+				userID := ""
 				if device.DefaultUserID != nil {
-					ctx = context.WithValue(ctx, ContextKeyUserID, *device.DefaultUserID)
+					userID = *device.DefaultUserID
 				}
+				ctx = context.WithValue(ctx, ContextKeyUserID, userID)
 
 				// Load device group memberships using accumulated ctx
 				// so previously attached context values are available.

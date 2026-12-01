@@ -270,6 +270,35 @@ func TestAuthenticateConnectionParams_LayersOnUpgradeContext(t *testing.T) {
 		}
 	})
 
+	t.Run("payload device without a default user clears the upgrade device's user", func(t *testing.T) {
+		upgradeUser := "upgrade-default-user"
+		upgradeDevice := &models.Device{
+			ID: "upgrade-dev", Fingerprint: "upgrade-fp", Name: "Upgrade Device",
+			Status: models.DeviceStatusApproved, Permissions: models.DevicePermissionsAdmin,
+			DefaultUserID: &upgradeUser,
+		}
+		if err := db.Create(upgradeDevice).Error; err != nil {
+			t.Fatalf("failed to create device: %v", err)
+		}
+		createTestDevice(t, db, "init-dev", "init-fp", models.DeviceStatusApproved, models.DevicePermissionsReadOnly)
+		withUpgradeDevice := func(r *http.Request) { r.Header.Set("X-Device-Fingerprint", "upgrade-fp") }
+
+		upgradeCtx := upgradeContext(t, mw, withUpgradeDevice)
+		if GetUserIDFromContext(upgradeCtx) != upgradeUser {
+			t.Fatalf("precondition: upgrade user = %q, want %q", GetUserIDFromContext(upgradeCtx), upgradeUser)
+		}
+		ctx := mw.AuthenticateConnectionParams(upgradeCtx, map[string]any{"X-Device-Fingerprint": "init-fp"})
+		if d := GetDeviceFromContext(ctx); d == nil || d.ID != "init-dev" {
+			t.Fatalf("expected device init-dev in context, got %+v", d)
+		}
+		if GetUserRoleFromContext(ctx) != "USER" {
+			t.Errorf("role = %q, want USER (init-dev's)", GetUserRoleFromContext(ctx))
+		}
+		if got := GetUserIDFromContext(ctx); got != "" {
+			t.Errorf("user = %q, want none: upgrade-dev's default user must not act for init-dev", got)
+		}
+	})
+
 	t.Run("payload device records the upgrade client address", func(t *testing.T) {
 		_ = mw.AuthenticateConnectionParams(upgradeContext(t, mw, nil), map[string]any{"X-Device-Fingerprint": "layer-fp"})
 		d := waitForDeviceLastSeen(t, db, "layer-dev")
