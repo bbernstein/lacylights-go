@@ -758,19 +758,20 @@ func seedCrossProjectCue(t *testing.T, db *gorm.DB) {
 func TestEnforceForeignKeys_LookUsedByLiveCue_KeptAndReported(t *testing.T) {
 	db, path := openEnforceFileDB(t)
 	seedCrossProjectCue(t, db)
-	// An unrelated orphan look is still deleted.
+	// An unused look of the same purged project.
 	execAll(t, db, "INSERT INTO looks (id, name, project_id, ref_id) VALUES ('l-unused', 'Unused', 'gone', 'l-unused')")
 	captureLog(t)
 
 	report, err := EnforceForeignKeys(db, path, enforceOpts())
 	require.NoError(t, err)
 	assert.False(t, report.Enforce)
-	assert.Equal(t, map[string]int64{"looks.project_id": 1}, report.Unresolved)
-	assert.Equal(t, map[string]int64{"looks.project_id": 1}, report.Deleted)
+	assert.Equal(t, map[string]int64{"looks.project_id": 2}, report.Unresolved)
+	assert.Empty(t, report.Deleted)
 	assert.Zero(t, flagRows(t, db))
 
 	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM looks WHERE id = 'l-gone'"))
-	assert.Zero(t, queryCount(t, db, "SELECT count(*) FROM looks WHERE id = 'l-unused'"))
+	// the whole tainted project is kept
+	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM looks WHERE id = 'l-unused'"))
 	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM fixture_values WHERE id = 'fv1'"))
 	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM cues WHERE id = 'c1'"))
 	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM look_board_buttons WHERE id = 'bb1'"))

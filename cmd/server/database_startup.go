@@ -43,6 +43,8 @@ type oflLoaderFactory func(db *gorm.DB) oflFirstRunLoader
 // The foreign-key step itself never fails startup. A backup failure, an SQL
 // error, unresolved violations, an in-memory database or a failed FK-on
 // reconnect is logged as a WARNING and an FK-off connection is returned.
+// When cleanup kept the rows of purged projects that other projects still
+// use (report.Tainted), a second WARNING names those projects and counts.
 // prepareDatabase returns an error only when a Connect with foreign keys OFF
 // fails (the first one, or the fallback after a failed FK-on reconnect) or
 // runSchemaMigrations fails; those are the same failures that stopped
@@ -79,6 +81,10 @@ func prepareDatabase(cfg *config.Config, newLoader oflLoaderFactory) (*gorm.DB, 
 	if !report.Enforce {
 		total, summary := summarizeUnresolved(report.Unresolved)
 		log.Printf("WARNING: %d foreign-key violation(s) could not be repaired (%s); starting with foreign-key enforcement OFF", total, summary)
+		if len(report.Tainted) > 0 {
+			kept, projects := summarizeUnresolved(report.Tainted)
+			log.Printf("WARNING: kept all %d orphan row(s) of %d purged project(s) (%s), because rows of other projects still use them", kept, len(report.Tainted), projects)
+		}
 		return db, nil
 	}
 

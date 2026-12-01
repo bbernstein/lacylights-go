@@ -233,6 +233,31 @@ func TestPrepareDatabase_Unfixable_BootsWithForeignKeysOff(t *testing.T) {
 	assert.Equal(t, int64(1), countWhere(t, db, "SELECT count(*) FROM cues WHERE id = 'c1'"))
 }
 
+// A purged project whose look a live cue still uses is kept whole, and the
+// boot names it in a WARNING and stays FK-off.
+func TestPrepareDatabase_TaintedPurgedProject_WarnsAndBootsWithForeignKeysOff(t *testing.T) {
+	cfg, _ := startupConfig(t)
+	setup := openFKOffSetupDB(t, cfg)
+	execStatements(t, setup,
+		"INSERT INTO projects (id, name) VALUES ('p1', 'Project')",
+		"INSERT INTO cue_lists (id, name, project_id) VALUES ('cl1', 'CL', 'p1')",
+		"INSERT INTO looks (id, name, project_id, ref_id) VALUES ('l-gone', 'Look', 'gone', 'l-gone')",
+		"INSERT INTO looks (id, name, project_id, ref_id) VALUES ('l-unused', 'Look', 'gone', 'l-unused')",
+		"INSERT INTO cues (id, name, cue_number, cue_list_id, look_id) VALUES ('c1', 'Cue', 1, 'cl1', 'l-gone')",
+	)
+	require.NoError(t, database.Close())
+	logs := captureStartupLog(t)
+
+	db := bootDatabase(t, cfg)
+
+	assert.Equal(t, 0, foreignKeysPragma(t, db))
+	assert.Contains(t, logs.String(),
+		"WARNING: 2 foreign-key violation(s) could not be repaired (looks.project_id=2); starting with foreign-key enforcement OFF")
+	assert.Contains(t, logs.String(),
+		"WARNING: kept all 2 orphan row(s) of 1 purged project(s) (gone=2), because rows of other projects still use them")
+	assert.Equal(t, int64(2), countWhere(t, db, "SELECT count(*) FROM looks WHERE project_id = 'gone'"))
+}
+
 func TestPrepareDatabase_FKStepError_BootsWithForeignKeysOff(t *testing.T) {
 	cfg, _ := startupConfig(t)
 	setup := openFKOffSetupDB(t, cfg)

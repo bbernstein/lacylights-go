@@ -42,6 +42,10 @@ type ForeignKeyReport struct {
 	Deleted       map[string]int64
 	Nulled        map[string]int64
 	Unresolved    map[string]int64
+	// Tainted maps each purged project whose orphan rows were all kept
+	// (see projectTaint) to the number of rows kept. Its rows are part of
+	// Unresolved.
+	Tainted map[string]int64
 }
 
 // BackupDirName is the folder, in the directory that holds the database
@@ -95,7 +99,10 @@ func VacuumInto(db *gorm.DB, destPath string) error {
 // normalizes the schema, deletes or NULLs violating rows, and writes the
 // completion flag when nothing is left. A backup failure or any SQL error
 // changes nothing and is returned with Enforce false. Unrepairable violations are not an
-// error: they are returned in Unresolved, with Enforce false. In that case
+// error: they are returned in Unresolved, with Enforce false. They include
+// every row of a purged project that another project still uses through a
+// relation cleanup only reports; those projects are listed in Tainted (see
+// projectTaint). In that case
 // the transaction still commits the normalization and the repairs it could
 // make (the backup holds the prior state); only the completion flag is not
 // written.
@@ -147,18 +154,18 @@ func EnforceForeignKeys(db *gorm.DB, dbPath string, opts EnforceOptions) (Foreig
 	}
 
 	var (
-		rebuilt                     []string
-		deleted, nulled, unresolved map[string]int64
+		rebuilt []string
+		cleaned cleanupResult
 	)
 	err = db.Transaction(func(tx *gorm.DB) error {
 		var err error
 		if rebuilt, err = NormalizeForeignKeys(tx); err != nil {
 			return err
 		}
-		if deleted, nulled, unresolved, err = CleanupForeignKeyViolations(tx); err != nil {
+		if cleaned, err = cleanupForeignKeyViolations(tx); err != nil {
 			return err
 		}
-		if len(unresolved) == 0 {
+		if len(cleaned.unresolved) == 0 {
 			return writeEnforcementFlag(tx)
 		}
 		return nil
@@ -177,33 +184,53 @@ func EnforceForeignKeys(db *gorm.DB, dbPath string, opts EnforceOptions) (Foreig
 	}
 
 	report.RebuiltTables = rebuilt
-	report.Deleted = deleted
-	report.Nulled = nulled
-	report.Unresolved = unresolved
-	report.Enforce = len(unresolved) == 0
+	report.Deleted = cleaned.deleted
+	report.Nulled = cleaned.nulled
+	report.Unresolved = cleaned.unresolved
+	report.Tainted = cleaned.tainted
+	report.Enforce = len(cleaned.unresolved) == 0
 	return report, nil
 }
 
 // anyRepairable reports whether cleanup would delete or NULL any row of
 // violations. It is only asked when no table needs a rebuild, so the schema
 // is already canonical and each relation resolves as it will in cleanup.
-// It uses cleanup's own condition, so rows that cleanup keeps (a parent a
-// Report child still uses) do not count.
+// It uses cleanup's own condition and the same project taint, so rows that
+// cleanup keeps (a parent a Report child still uses, or any row of a tainted
+// purged project) do not count. It runs in its own transaction because the
+// taint lives in a temporary table, which belongs to one connection.
 func anyRepairable(db *gorm.DB, violations []violationGroup) (bool, error) {
+	var found bool
+	err := db.Transaction(func(tx *gorm.DB) error {
+		taint, err := computeProjectTaint(tx)
+		if err != nil {
+			return err
+		}
+		defer taint.drop(tx)
+		found, err = anyRepairableRow(tx, violations, taint.keepTables)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return found, nil
+}
+
+func anyRepairableRow(tx *gorm.DB, violations []violationGroup, keep map[string]bool) (bool, error) {
 	for _, g := range violations {
-		rel, err := resolveRelation(db, g)
+		rel, err := resolveRelation(tx, g)
 		if err != nil {
 			return false, err
 		}
 		if rel.action == CleanupReport {
 			continue
 		}
-		where, err := cleanupWhere(db, rel)
+		where, err := cleanupWhere(tx, rel, keep)
 		if err != nil {
 			return false, err
 		}
 		var found bool
-		if err := db.Raw(fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s WHERE %s)",
+		if err := tx.Raw(fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s WHERE %s)",
 			quoteIdent(rel.table), where)).Scan(&found).Error; err != nil {
 			return false, fmt.Errorf("check %s: %w", rel.key(), err)
 		}
@@ -547,9 +574,11 @@ func relationAction(tx *gorm.DB, table string, cols []string, parent string) (Cl
 //
 // A CleanupDelete on parent ANDs these in, so cleanup never deletes a row
 // that a Report child still uses: deleting it would turn that child into a
-// violation cleanup cannot fix, and would delete live data (a cue in a live
-// project that uses a look of a purged project). The kept row stays a
-// violation and is reported, so the boot stays FK-off.
+// violation cleanup cannot fix. The kept row stays a violation and is
+// reported, so the boot stays FK-off. When the Report child belongs to
+// another project (a live cue that uses a look of a purged project),
+// projectTaint also keeps the rest of the purged project, so the kept look
+// keeps its values and fixtures.
 func reportedReferenceGuards(tx *gorm.DB, parent string) ([]string, error) {
 	type fkColumn struct {
 		Child string
@@ -595,10 +624,39 @@ func reportedReferenceGuards(tx *gorm.DB, parent string) ([]string, error) {
 // foreign key, per its Cleanup action, and reports what is left. It runs on
 // the caller's transaction (tx) and repeats, up to 10 passes, because
 // deleting a parent makes its children violations. Every statement is set
-// based: it acts on all rows whose parent is missing, never by rowid. A
-// Delete skips rows that a Report child still uses; those rows stay and are
-// reported as unresolved.
+// based: it acts on all rows whose parent is missing. A Delete skips rows
+// that a Report child still uses, and every row of a tainted purged project
+// (see projectTaint); those rows stay and are reported as unresolved.
 func CleanupForeignKeyViolations(tx *gorm.DB) (deleted, nulled, unresolved map[string]int64, err error) {
+	res, err := cleanupForeignKeyViolations(tx)
+	return res.deleted, res.nulled, res.unresolved, err
+}
+
+// cleanupResult is what cleanupForeignKeyViolations did. tainted maps each
+// tainted purged project id to the number of its rows that were kept.
+type cleanupResult struct {
+	deleted, nulled, unresolved, tainted map[string]int64
+}
+
+func cleanupForeignKeyViolations(tx *gorm.DB) (cleanupResult, error) {
+	taint, err := computeProjectTaint(tx)
+	if err != nil {
+		return cleanupResult{}, err
+	}
+	defer taint.drop(tx)
+	for _, id := range sortedKeys(taint.tainted) {
+		log.Printf("Foreign keys: kept all %d orphan row(s) of purged project %s: rows of other projects still use them through a relation cleanup only reports",
+			taint.tainted[id], id)
+	}
+
+	deleted, nulled, unresolved, err := cleanupPasses(tx, taint.keepTables)
+	if err != nil {
+		return cleanupResult{}, err
+	}
+	return cleanupResult{deleted: deleted, nulled: nulled, unresolved: unresolved, tainted: taint.tainted}, nil
+}
+
+func cleanupPasses(tx *gorm.DB, keep map[string]bool) (deleted, nulled, unresolved map[string]int64, err error) {
 	deleted = map[string]int64{}
 	nulled = map[string]int64{}
 
@@ -618,7 +676,7 @@ func CleanupForeignKeyViolations(tx *gorm.DB) (deleted, nulled, unresolved map[s
 				continue
 			}
 			actionable++
-			n, err := applyCleanup(tx, rel)
+			n, err := applyCleanup(tx, rel, keep)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -659,8 +717,9 @@ func CleanupForeignKeyViolations(tx *gorm.DB) (deleted, nulled, unresolved map[s
 // cleanupWhere is the condition that selects the rows of rel.table that
 // rel's Delete or SetNull statement changes: rows whose parent is missing,
 // and for a Delete only rows that no Report child still uses (see
-// reportedReferenceGuards).
-func cleanupWhere(tx *gorm.DB, rel resolvedRelation) (string, error) {
+// reportedReferenceGuards) and that belong to no tainted purged project
+// (keep names the tables that have such rows; see projectTaint).
+func cleanupWhere(tx *gorm.DB, rel resolvedRelation, keep map[string]bool) (string, error) {
 	child, col, parent := quoteIdent(rel.table), quoteIdent(rel.column), quoteIdent(rel.parent)
 	where := fmt.Sprintf("%s.%s IS NOT NULL AND NOT EXISTS (SELECT 1 FROM %s p WHERE p.`id` = %s.%s)",
 		child, col, parent, child, col)
@@ -674,13 +733,17 @@ func cleanupWhere(tx *gorm.DB, rel resolvedRelation) (string, error) {
 	for _, g := range guards {
 		where += " AND " + g
 	}
+	if keep[rel.table] {
+		where += fmt.Sprintf(" AND %s.rowid NOT IN (SELECT rid FROM temp.%s WHERE tbl = %s)",
+			child, taintKeepTable, sqlString(rel.table))
+	}
 	return where, nil
 }
 
 // applyCleanup runs rel's Delete or SetNull statement and returns the
 // number of rows it changed.
-func applyCleanup(tx *gorm.DB, rel resolvedRelation) (int64, error) {
-	where, err := cleanupWhere(tx, rel)
+func applyCleanup(tx *gorm.DB, rel resolvedRelation, keep map[string]bool) (int64, error) {
+	where, err := cleanupWhere(tx, rel, keep)
 	if err != nil {
 		return 0, err
 	}
