@@ -4,6 +4,7 @@ package database
 import (
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,7 +86,31 @@ func Connect(cfg Config) (*gorm.DB, error) {
 	DB = db
 
 	log.Printf("Database connected: %s", dbPath)
+	if timeFormatSkipsTxLock(dbPath) {
+		log.Printf("WARNING: DATABASE_URL sets _time_format, so the SQLite driver ignores _txlock=immediate; " +
+			"transactions use a deferred BEGIN and one that reads before it writes can fail with SQLITE_BUSY (go#136)")
+	}
 	return db, nil
+}
+
+// timeFormatSkipsTxLock reports whether dbPath's query sets `_time_format`.
+// The driver (glebarez/go-sqlite v1.21.2, applyQueryParams) returns right
+// after it applies `_time_format`, before it reads `_txlock`, so such a URL
+// silently loses the `_txlock=immediate` that connectionDSN appends. No
+// platform sets `_time_format`; Connect only warns, because the same URL
+// booted before `_txlock` was added.
+func timeFormatSkipsTxLock(dbPath string) bool {
+	i := strings.Index(dbPath, "?")
+	if i < 0 {
+		return false
+	}
+	q, err := url.ParseQuery(dbPath[i+1:])
+	if err != nil {
+		// The driver parses the same query and fails to open, so Connect
+		// never reaches the check with this URL.
+		return false
+	}
+	return q.Get("_time_format") != ""
 }
 
 // Close closes the database connection.
@@ -149,6 +174,9 @@ func buildDSN(dbPath string) string {
 // `_txlock` is different: the driver reads only its first value, so a
 // DATABASE_URL that sets `_txlock` itself keeps that mode. That is an
 // explicit operator choice and is left alone; no platform sets it.
+//
+// `_time_format` also disables `_txlock`, but silently: see
+// timeFormatSkipsTxLock. Connect logs a WARNING for such a URL.
 func connectionDSN(dbPath string, foreignKeys bool) string {
 	dsn := buildDSN(dbPath) + "&_txlock=immediate"
 	if foreignKeys {

@@ -1,6 +1,8 @@
 package database
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -318,6 +320,47 @@ func TestConnect_URLTurnsForeignKeysOn_ConnectionStaysOff(t *testing.T) {
 
 	if v := foreignKeysPragma(t, db); v != 0 {
 		t.Fatalf("foreign_keys = %d, want 0 (Config.ForeignKeys is false)", v)
+	}
+}
+
+func TestTimeFormatSkipsTxLock(t *testing.T) {
+	cases := map[string]bool{
+		"./x.db":                                      false,
+		"./x.db?_pragma=foreign_keys(1)":              false,
+		"./x.db?_time_format=sqlite":                  true,
+		"./x.db?_txlock=deferred&_time_format=sqlite": true,
+		"./x.db?_time_format=":                        false,
+		"./x.db?_time_format=%zz":                     false, // bad escape: the driver refuses the URL
+	}
+	for dbPath, want := range cases {
+		if got := timeFormatSkipsTxLock(dbPath); got != want {
+			t.Errorf("timeFormatSkipsTxLock(%q) = %v, want %v", dbPath, got, want)
+		}
+	}
+}
+
+func TestConnect_TimeFormatURL_LogsTxLockWarning(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	connect := func(query string) string {
+		t.Helper()
+		buf.Reset()
+		DB = nil
+		path := filepath.Join(t.TempDir(), "tf.db")
+		if _, err := Connect(Config{URL: "file:" + path + query, MaxIdleConn: 1, MaxOpenConn: 1}); err != nil {
+			t.Fatalf("Connect(%q) failed: %v", query, err)
+		}
+		_ = Close()
+		return buf.String()
+	}
+
+	if out := connect("?_time_format=sqlite"); !strings.Contains(out, "WARNING: DATABASE_URL sets _time_format") {
+		t.Errorf("log = %q, want the _time_format WARNING", out)
+	}
+	if out := connect(""); strings.Contains(out, "WARNING") {
+		t.Errorf("log = %q, want no WARNING for a plain URL", out)
 	}
 }
 

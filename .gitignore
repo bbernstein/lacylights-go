@@ -25,6 +25,12 @@ cov.html
 *.db-shm
 *.db-wal
 
+# Pre-foreign-key-enforcement backups (full database copies with password
+# hashes and tokens; written to <dbdir>/backups/, never commit them)
+backups/
+*.pre-fk-*.bak
+*.bak.partial
+
 # IDE
 .idea/
 .vscode/

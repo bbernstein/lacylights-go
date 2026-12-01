@@ -54,8 +54,11 @@ type ForeignKeyReport struct {
 }
 
 // BackupDirName is the folder, in the directory that holds the database
-// file, where the pre-enforcement backups are written. The mac and rpi
-// updaters preserve this folder across updates.
+// file, where the pre-enforcement backups are written. The folder holds full
+// database copies (password hashes, tokens), so it is git-ignored and created
+// 0700. Platform updaters must preserve it across updates: rpi does
+// (lacylights-rpi#76); the mac updater does not yet (lacylights-mac#56), and
+// that fix must ship before a release with this code reaches mac.
 const BackupDirName = "backups"
 
 // KeepBackups is how many pre-enforcement backups of one database are kept.
