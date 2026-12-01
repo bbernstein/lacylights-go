@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -43,10 +44,29 @@ type ForeignKeyReport struct {
 	Unresolved    map[string]int64
 }
 
+// BackupDirName is the folder, in the directory that holds the database
+// file, where the pre-enforcement backups are written. The mac and rpi
+// updaters preserve this folder across updates.
+const BackupDirName = "backups"
+
+// KeepBackups is how many pre-enforcement backups of one database are kept.
+// After a new backup is written, older ones beyond this count are deleted.
+const KeepBackups = 3
+
+// removeOldBackup deletes a backup beyond KeepBackups. It is a variable so
+// that a test can make the deletion fail.
+var removeOldBackup = os.Remove
+
+// BackupDir is the folder that holds dbPath's pre-enforcement backups:
+// <dir of dbPath>/backups.
+func BackupDir(dbPath string) string {
+	return filepath.Join(filepath.Dir(dbPath), BackupDirName)
+}
+
 // BackupPath names the pre-enforcement backup of dbPath taken at now:
-// <dbPath>.pre-fk-<UTC 20060102T150405Z>.bak.
+// <dir of dbPath>/backups/<base of dbPath>.pre-fk-<UTC 20060102T150405Z>.bak.
 func BackupPath(dbPath string, now time.Time) string {
-	return dbPath + ".pre-fk-" + now.UTC().Format("20060102T150405Z") + ".bak"
+	return filepath.Join(BackupDir(dbPath), filepath.Base(dbPath)+".pre-fk-"+now.UTC().Format("20060102T150405Z")+".bak")
 }
 
 // VacuumInto writes a consistent copy of db to destPath with VACUUM INTO.
@@ -62,12 +82,15 @@ func VacuumInto(db *gorm.DB, destPath string) error {
 // with no violations, so that the caller can reconnect with enforcement on.
 // It must run on a connection with foreign keys OFF.
 //
-// When a table rebuild or a violation cleanup is needed, it first writes a
-// VACUUM INTO backup next to the database (unless the database is in memory
-// or a backup already exists). Then, in one transaction, it normalizes the
-// schema, deletes or NULLs violating rows, and writes the completion flag
-// when nothing is left. A backup failure or any SQL error changes nothing
-// and is returned with Enforce false. Unrepairable violations are not an
+// When this run will change data (a table rebuild, or violating rows it can
+// delete or NULL), it first writes a new VACUUM INTO backup to the backups
+// folder next to the database, even when older backups exist, and then
+// keeps only the newest KeepBackups of them. No backup is taken when the
+// database is in memory or when nothing will change (for example, only
+// unrepairable violations are left). Then, in one transaction, it
+// normalizes the schema, deletes or NULLs violating rows, and writes the
+// completion flag when nothing is left. A backup failure or any SQL error
+// changes nothing and is returned with Enforce false. Unrepairable violations are not an
 // error: they are returned in Unresolved, with Enforce false. In that case
 // the transaction still commits the normalization and the repairs it could
 // make (the backup holds the prior state); only the completion flag is not
@@ -105,11 +128,19 @@ func EnforceForeignKeys(db *gorm.DB, dbPath string, opts EnforceOptions) (Foreig
 		return report, nil
 	}
 
-	backupPath, err := backupBeforeEnforcing(db, dbPath, opts)
-	if err != nil {
-		return report, fmt.Errorf("foreign-key backup failed: %w", err)
+	willChange := len(rebuild) > 0
+	if !willChange {
+		if willChange, err = anyRepairable(db, violations); err != nil {
+			return report, err
+		}
 	}
-	report.BackupPath = backupPath
+	if willChange {
+		backupPath, err := backupBeforeEnforcing(db, dbPath, opts)
+		if err != nil {
+			return report, fmt.Errorf("foreign-key backup failed: %w", err)
+		}
+		report.BackupPath = backupPath
+	}
 
 	var (
 		rebuilt                     []string
@@ -140,10 +171,28 @@ func EnforceForeignKeys(db *gorm.DB, dbPath string, opts EnforceOptions) (Foreig
 	return report, nil
 }
 
-// backupBeforeEnforcing writes the pre-enforcement backup and returns its
-// path, or "" when none was taken (in-memory DB, or a backup already
-// exists). The copy is written to <dest>.partial, synced, and renamed, so a
-// crash never leaves a file that looks like a finished backup.
+// anyRepairable reports whether cleanup would delete or NULL any row of
+// violations. It is only asked when no table needs a rebuild, so the schema
+// is already canonical and each relation resolves as it will in cleanup.
+func anyRepairable(db *gorm.DB, violations []violationGroup) (bool, error) {
+	for _, g := range violations {
+		rel, err := resolveRelation(db, g)
+		if err != nil {
+			return false, err
+		}
+		if rel.action != CleanupReport {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// backupBeforeEnforcing writes a new pre-enforcement backup to
+// BackupDir(dbPath) and returns its path, or "" for an in-memory database.
+// The copy is written to <dest>.partial, synced, and renamed, so a crash
+// never leaves a file that looks like a finished backup. Afterwards only the
+// newest KeepBackups backups are kept; a failure to delete an older one is
+// logged and does not fail the backup.
 func backupBeforeEnforcing(db *gorm.DB, dbPath string, opts EnforceOptions) (string, error) {
 	inMemory, err := IsInMemory(db)
 	if err != nil {
@@ -153,13 +202,12 @@ func backupBeforeEnforcing(db *gorm.DB, dbPath string, opts EnforceOptions) (str
 		return "", nil
 	}
 
-	existing, partials, err := existingBackups(dbPath)
+	if err := os.MkdirAll(BackupDir(dbPath), 0o700); err != nil {
+		return "", fmt.Errorf("create backup folder: %w", err)
+	}
+	_, partials, err := existingBackups(dbPath)
 	if err != nil {
 		return "", err
-	}
-	if len(existing) > 0 {
-		log.Printf("Foreign keys: existing backup %s kept; no new backup taken", existing[0])
-		return "", nil
 	}
 	for _, p := range partials {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -167,14 +215,57 @@ func backupBeforeEnforcing(db *gorm.DB, dbPath string, opts EnforceOptions) (str
 		}
 	}
 
-	dest := BackupPath(dbPath, opts.Now())
+	// Two backups in the same second get distinct names: the later one
+	// moves forward a second, so the name order stays the time order.
+	now := opts.Now()
+	dest := BackupPath(dbPath, now)
+	for {
+		// Any Lstat error ends the search: a missing name is free, and
+		// another error makes writeBackup fail with its own message.
+		if _, err := os.Lstat(dest); err != nil {
+			break
+		}
+		now = now.Add(time.Second)
+		dest = BackupPath(dbPath, now)
+	}
 	partial := dest + ".partial"
 	if err := writeBackup(db, partial, dest, opts.Backup); err != nil {
 		_ = os.Remove(partial)
 		return "", err
 	}
 	log.Printf("Foreign keys: backup written to %s", dest)
+
+	pruneBackups(dbPath, dest)
 	return dest, nil
+}
+
+// pruneBackups keeps the backup just written (keep) and the newest
+// KeepBackups-1 other finished backups of dbPath, and deletes the rest. It
+// touches only files named like a backup of this database. keep is never
+// deleted, even when a wrong clock (a Raspberry Pi has no RTC) gives it an
+// older name than the backups already there.
+func pruneBackups(dbPath, keep string) {
+	finished, _, err := existingBackups(dbPath)
+	if err != nil {
+		log.Printf("Foreign keys: could not list old backups: %v", err)
+		return
+	}
+	others := make([]string, 0, len(finished))
+	for _, f := range finished {
+		if f != keep {
+			others = append(others, f)
+		}
+	}
+	if len(others) < KeepBackups {
+		return
+	}
+	for _, old := range others[:len(others)-(KeepBackups-1)] {
+		if err := removeOldBackup(old); err != nil {
+			log.Printf("Foreign keys: could not remove old backup %s: %v", old, err)
+			continue
+		}
+		log.Printf("Foreign keys: removed old backup %s (keeping the newest %d)", old, KeepBackups)
+	}
 }
 
 func writeBackup(db *gorm.DB, partial, dest string, backup func(*gorm.DB, string) error) error {
@@ -220,29 +311,31 @@ func syncDir(dir string) {
 	_ = d.Close()
 }
 
-// existingBackups lists, sorted, the finished <dbPath>.pre-fk-*.bak files
-// and the leftover <dbPath>.pre-fk-*.bak.partial files.
+// existingBackups lists, oldest first, the finished backups of dbPath in
+// BackupDir(dbPath) and the leftover .partial files. Only names of the form
+// <base>.pre-fk-<UTC 20060102T150405Z>.bak[.partial] count; the UTC stamp
+// makes name order the time order. A missing folder means no backups.
 func existingBackups(dbPath string) (finished, partials []string, err error) {
-	dir, base := filepath.Split(dbPath)
-	listDir := dir
-	if listDir == "" {
-		listDir = "."
+	dir := BackupDir(dbPath)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
 	}
-	entries, err := os.ReadDir(listDir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list backups: %w", err)
 	}
-	prefix := base + ".pre-fk-"
+	re := regexp.MustCompile(`^` + regexp.QuoteMeta(filepath.Base(dbPath)) +
+		`\.pre-fk-[0-9]{8}T[0-9]{6}Z\.bak(\.partial)?$`)
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasPrefix(name, prefix) {
+		m := re.FindStringSubmatch(name)
+		if e.IsDir() || m == nil {
 			continue
 		}
-		switch {
-		case strings.HasSuffix(name, ".bak"):
-			finished = append(finished, dir+name)
-		case strings.HasSuffix(name, ".bak.partial"):
-			partials = append(partials, dir+name)
+		if m[1] == "" {
+			finished = append(finished, filepath.Join(dir, name))
+		} else {
+			partials = append(partials, filepath.Join(dir, name))
 		}
 	}
 	return finished, partials, nil

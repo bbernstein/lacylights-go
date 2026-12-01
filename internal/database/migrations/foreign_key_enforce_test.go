@@ -21,7 +21,11 @@ import (
 // enforceNow is the fixed clock every EnforceForeignKeys test uses.
 var enforceNow = time.Date(2026, 12, 1, 9, 5, 7, 0, time.UTC)
 
-const enforceBackupSuffix = ".pre-fk-20261201T090507Z.bak"
+// enforceBackup is the backup path an EnforceForeignKeys test run at
+// enforceNow writes for dbPath.
+func enforceBackup(dbPath string) string {
+	return filepath.Join(filepath.Dir(dbPath), "backups", "lacylights.db.pre-fk-20261201T090507Z.bak")
+}
 
 // captureLog sends the standard logger to a buffer until the test ends.
 func captureLog(t *testing.T) *bytes.Buffer {
@@ -125,7 +129,7 @@ func flagRows(t *testing.T, db *gorm.DB) int64 {
 
 func preFKFiles(t *testing.T, dbPath string) []string {
 	t.Helper()
-	files, err := filepath.Glob(dbPath + ".pre-fk-*")
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(dbPath), "backups", filepath.Base(dbPath)+".pre-fk-*"))
 	require.NoError(t, err)
 	return files
 }
@@ -153,7 +157,7 @@ func TestEnforceForeignKeys_DirtyDB_BackupCleanedAndEnforced(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, report.Enforce)
 
-	assert.Equal(t, path+enforceBackupSuffix, report.BackupPath)
+	assert.Equal(t, enforceBackup(path), report.BackupPath)
 	require.FileExists(t, report.BackupPath)
 	backup := openReadOnlyCopy(t, report.BackupPath)
 	assert.Equal(t, int64(1), queryCount(t, backup, "SELECT count(*) FROM fixture_instances"))
@@ -182,7 +186,7 @@ func TestEnforceForeignKeys_DirtyDB_BackupCleanedAndEnforced(t *testing.T) {
 	assert.Equal(t, "done", value)
 
 	out := logs.String()
-	assert.Contains(t, out, "Foreign keys: backup written to "+path+enforceBackupSuffix)
+	assert.Contains(t, out, "Foreign keys: backup written to "+enforceBackup(path))
 	assert.Contains(t, out, "Foreign keys: deleted 1 row(s) from fixture_instances (fixture_instances.project_id -> projects)")
 	assert.Contains(t, out, "Foreign keys: set projects.group_id to NULL in 1 row(s) (missing user_groups)")
 }
@@ -233,7 +237,7 @@ func TestEnforceForeignKeys_FreshDB_RebuildsWithBackupAndEnforces(t *testing.T) 
 	require.NoError(t, err)
 	assert.True(t, report.Enforce)
 	assert.NotEmpty(t, report.RebuiltTables)
-	assert.Equal(t, path+enforceBackupSuffix, report.BackupPath)
+	assert.Equal(t, enforceBackup(path), report.BackupPath)
 	assert.FileExists(t, report.BackupPath)
 
 	fks, err := ListForeignKeys(db)
@@ -242,21 +246,217 @@ func TestEnforceForeignKeys_FreshDB_RebuildsWithBackupAndEnforces(t *testing.T) 
 	assert.Equal(t, int64(1), flagRows(t, db))
 }
 
-func TestEnforceForeignKeys_ExistingBackupKept(t *testing.T) {
+// An older backup never stands in for a new one: a boot that changes data
+// always backs up first.
+func TestEnforceForeignKeys_ExistingBackupDoesNotSkipNewOne(t *testing.T) {
 	db, path := openEnforceFileDB(t)
 	seedDirty(t, db)
-	existing := path + ".pre-fk-20200101T000000Z.bak"
+	dir := filepath.Join(filepath.Dir(path), "backups")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	existing := filepath.Join(dir, "lacylights.db.pre-fk-20200101T000000Z.bak")
 	require.NoError(t, os.WriteFile(existing, []byte("old"), 0o600))
 	logs := captureLog(t)
 
 	report, err := EnforceForeignKeys(db, path, enforceOpts())
 	require.NoError(t, err)
 	assert.True(t, report.Enforce)
-	assert.Equal(t, "", report.BackupPath)
-	assert.Equal(t, []string{existing}, preFKFiles(t, path))
+	assert.Equal(t, enforceBackup(path), report.BackupPath)
+	assert.Equal(t, []string{existing, enforceBackup(path)}, preFKFiles(t, path))
+	backup := openReadOnlyCopy(t, report.BackupPath)
+	assert.Equal(t, int64(1), queryCount(t, backup, "SELECT count(*) FROM fixture_instances WHERE id = 'f-orphan'"))
 	assert.Equal(t, int64(1), report.Deleted["fixture_instances.project_id"])
 	assert.Zero(t, violationCount(t, db))
-	assert.Contains(t, logs.String(), "Foreign keys: existing backup "+existing+" kept; no new backup taken")
+	assert.Contains(t, logs.String(), "Foreign keys: backup written to "+enforceBackup(path))
+	assert.NotContains(t, logs.String(), "kept")
+}
+
+// A boot after enforcement that finds new orphans (for example, written
+// while a device ran with FKs OFF) takes a new backup before deleting them.
+func TestEnforceForeignKeys_LaterBootWithNewOrphans_TakesNewBackup(t *testing.T) {
+	db, path := openEnforceFileDB(t)
+	captureLog(t)
+	first, err := EnforceForeignKeys(db, path, enforceOpts())
+	require.NoError(t, err)
+	require.True(t, first.Enforce)
+	require.Equal(t, []string{enforceBackup(path)}, preFKFiles(t, path))
+
+	execAll(t, db,
+		"INSERT INTO instance_channels (id, fixture_id, `offset`, name) VALUES ('ic-new', 'no-such-fixture', 0, 'Dimmer')")
+	opts := enforceOpts()
+	later := enforceNow.Add(48 * time.Hour)
+	opts.Now = func() time.Time { return later }
+	report, err := EnforceForeignKeys(db, path, opts)
+	require.NoError(t, err)
+	assert.True(t, report.Enforce)
+	assert.Empty(t, report.RebuiltTables)
+	assert.Equal(t, map[string]int64{"instance_channels.fixture_id": 1}, report.Deleted)
+
+	assert.Equal(t, BackupPath(path, later), report.BackupPath)
+	assert.Equal(t, []string{enforceBackup(path), BackupPath(path, later)}, preFKFiles(t, path))
+	backup := openReadOnlyCopy(t, report.BackupPath)
+	assert.Equal(t, int64(1), queryCount(t, backup, "SELECT count(*) FROM instance_channels WHERE id = 'ic-new'"))
+	assert.Zero(t, queryCount(t, db, "SELECT count(*) FROM instance_channels WHERE id = 'ic-new'"))
+}
+
+// A boot whose only violations cannot be repaired changes nothing, so it
+// takes no backup (an FK-off device would otherwise add one every boot).
+func TestEnforceForeignKeys_UnfixableOnly_TakesNoBackup(t *testing.T) {
+	db, path := openEnforceFileDB(t)
+	captureLog(t)
+	first, err := EnforceForeignKeys(db, path, enforceOpts())
+	require.NoError(t, err)
+	require.True(t, first.Enforce)
+	require.Len(t, preFKFiles(t, path), 1)
+
+	execAll(t, db,
+		"INSERT INTO projects (id, name) VALUES ('p1', 'Project')",
+		"INSERT INTO cue_lists (id, name, project_id) VALUES ('cl1', 'CL', 'p1')",
+		"INSERT INTO cues (id, name, cue_number, cue_list_id, look_id) VALUES ('c-bad', 'Cue', 1, 'cl1', 'missing-look')",
+	)
+	logs := captureLog(t)
+	opts := enforceOpts()
+	opts.Now = func() time.Time { return enforceNow.Add(time.Hour) }
+	opts.Backup = func(*gorm.DB, string) error {
+		t.Fatal("backup must not run when only unrepairable violations are left")
+		return nil
+	}
+	report, err := EnforceForeignKeys(db, path, opts)
+	require.NoError(t, err)
+	assert.False(t, report.Enforce)
+	assert.Equal(t, "", report.BackupPath)
+	assert.Equal(t, map[string]int64{"cues.look_id": 1}, report.Unresolved)
+	assert.Empty(t, report.Deleted)
+	assert.Empty(t, report.Nulled)
+	assert.Len(t, preFKFiles(t, path), 1)
+	assert.NotContains(t, logs.String(), "backup")
+	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM cues WHERE id = 'c-bad'"))
+}
+
+// After a new backup, only the newest KeepBackups backups of this database
+// are kept. Other files in the folder are never touched.
+func TestEnforceForeignKeys_KeepsNewestThreeBackups(t *testing.T) {
+	db, path := openEnforceFileDB(t)
+	seedDirty(t, db)
+	dir := filepath.Join(filepath.Dir(path), "backups")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	old := []string{
+		filepath.Join(dir, "lacylights.db.pre-fk-20200101T000000Z.bak"),
+		filepath.Join(dir, "lacylights.db.pre-fk-20210101T000000Z.bak"),
+		filepath.Join(dir, "lacylights.db.pre-fk-20220101T000000Z.bak"),
+		filepath.Join(dir, "lacylights.db.pre-fk-20230101T000000Z.bak"),
+	}
+	others := []string{
+		filepath.Join(dir, "lacylights.db.pre-fk-manual.bak"),
+		filepath.Join(dir, "dev.db.pre-fk-20190101T000000Z.bak"),
+		filepath.Join(dir, "lacylights.db.pre-fk-20190101T000000Z.bak.keep"),
+		filepath.Join(dir, "notes.txt"),
+	}
+	for _, f := range append(append([]string{}, old...), others...) {
+		require.NoError(t, os.WriteFile(f, []byte("x"), 0o600))
+	}
+	logs := captureLog(t)
+
+	report, err := EnforceForeignKeys(db, path, enforceOpts())
+	require.NoError(t, err)
+	assert.True(t, report.Enforce)
+	assert.Equal(t, enforceBackup(path), report.BackupPath)
+
+	kept, _, err := existingBackups(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{old[2], old[3], enforceBackup(path)}, kept)
+	assert.NoFileExists(t, old[0])
+	assert.NoFileExists(t, old[1])
+	for _, f := range others {
+		assert.FileExists(t, f)
+	}
+	assert.Contains(t, logs.String(), "Foreign keys: removed old backup "+old[0]+" (keeping the newest 3)")
+}
+
+// The backup just written is never pruned, even when a clock running behind
+// (a Raspberry Pi without RTC) gives it the oldest name.
+func TestEnforceForeignKeys_PruneKeepsNewBackupWithOlderName(t *testing.T) {
+	db, path := openEnforceFileDB(t)
+	seedDirty(t, db)
+	dir := filepath.Join(filepath.Dir(path), "backups")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	var old []string
+	for _, ts := range []string{"20270101T000000Z", "20270102T000000Z", "20270103T000000Z"} {
+		f := filepath.Join(dir, "lacylights.db.pre-fk-"+ts+".bak")
+		require.NoError(t, os.WriteFile(f, []byte("x"), 0o600))
+		old = append(old, f)
+	}
+	captureLog(t)
+
+	report, err := EnforceForeignKeys(db, path, enforceOpts())
+	require.NoError(t, err)
+	assert.Equal(t, enforceBackup(path), report.BackupPath)
+	kept, _, err := existingBackups(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{enforceBackup(path), old[1], old[2]}, kept)
+}
+
+// Failing to delete an old backup is logged; the new backup and the
+// cleanup still go ahead.
+func TestEnforceForeignKeys_PruneFailureIsLoggedOnly(t *testing.T) {
+	db, path := openEnforceFileDB(t)
+	seedDirty(t, db)
+	dir := filepath.Join(filepath.Dir(path), "backups")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	var old []string
+	for _, ts := range []string{"20200101T000000Z", "20210101T000000Z", "20220101T000000Z"} {
+		f := filepath.Join(dir, "lacylights.db.pre-fk-"+ts+".bak")
+		require.NoError(t, os.WriteFile(f, []byte("x"), 0o600))
+		old = append(old, f)
+	}
+	prev := removeOldBackup
+	removeOldBackup = func(string) error { return errors.New("read-only") }
+	t.Cleanup(func() { removeOldBackup = prev })
+	logs := captureLog(t)
+
+	report, err := EnforceForeignKeys(db, path, enforceOpts())
+	require.NoError(t, err)
+	assert.True(t, report.Enforce)
+	assert.Equal(t, enforceBackup(path), report.BackupPath)
+	assert.Zero(t, violationCount(t, db))
+	assert.FileExists(t, old[0])
+	assert.Contains(t, logs.String(), "Foreign keys: could not remove old backup "+old[0]+": read-only")
+}
+
+// Two backups taken in the same second never overwrite each other.
+func TestEnforceForeignKeys_SameSecondBackupGetsNextName(t *testing.T) {
+	db, path := openEnforceFileDB(t)
+	captureLog(t)
+	_, err := EnforceForeignKeys(db, path, enforceOpts())
+	require.NoError(t, err)
+	firstInfo, err := os.Stat(enforceBackup(path))
+	require.NoError(t, err)
+
+	execAll(t, db,
+		"INSERT INTO instance_channels (id, fixture_id, `offset`, name) VALUES ('ic-new', 'no-such-fixture', 0, 'Dimmer')")
+	report, err := EnforceForeignKeys(db, path, enforceOpts())
+	require.NoError(t, err)
+	next := BackupPath(path, enforceNow.Add(time.Second))
+	assert.Equal(t, next, report.BackupPath)
+	assert.Equal(t, []string{enforceBackup(path), next}, preFKFiles(t, path))
+	info, err := os.Stat(enforceBackup(path))
+	require.NoError(t, err)
+	assert.Equal(t, firstInfo.ModTime(), info.ModTime())
+	backup := openReadOnlyCopy(t, next)
+	assert.Equal(t, int64(1), queryCount(t, backup, "SELECT count(*) FROM instance_channels WHERE id = 'ic-new'"))
+}
+
+// When the backups folder cannot be created, nothing is changed.
+func TestEnforceForeignKeys_BackupFolderUnusable_NoChanges(t *testing.T) {
+	db, path := openEnforceFileDB(t)
+	seedDirty(t, db)
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(path), "backups"), []byte("not a folder"), 0o600))
+	captureLog(t)
+
+	report, err := EnforceForeignKeys(db, path, enforceOpts())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "foreign-key backup failed: create backup folder:")
+	assert.False(t, report.Enforce)
+	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM fixture_instances WHERE id = 'f-orphan'"))
 }
 
 func TestEnforceForeignKeys_BackupFailure_NoChangesForeignKeysOff(t *testing.T) {
@@ -277,8 +477,8 @@ func TestEnforceForeignKeys_BackupFailure_NoChangesForeignKeysOff(t *testing.T) 
 	assert.Contains(t, err.Error(), "foreign-key backup failed")
 	assert.False(t, report.Enforce)
 
-	assert.NoFileExists(t, path+enforceBackupSuffix)
-	assert.NoFileExists(t, path+enforceBackupSuffix+".partial")
+	assert.NoFileExists(t, enforceBackup(path))
+	assert.NoFileExists(t, enforceBackup(path)+".partial")
 	assert.Empty(t, preFKFiles(t, path))
 
 	assert.Equal(t, int64(1), queryCount(t, db, "SELECT count(*) FROM fixture_instances WHERE id = 'f-orphan'"))
@@ -314,19 +514,21 @@ func TestEnforceForeignKeys_Unfixable_ReportedRowsKept(t *testing.T) {
 func TestEnforceForeignKeys_StalePartialBackupIgnored(t *testing.T) {
 	db, path := openEnforceFileDB(t)
 	seedDirty(t, db)
-	stale := path + ".pre-fk-20200101T000000Z.bak.partial"
+	dir := filepath.Join(filepath.Dir(path), "backups")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	stale := filepath.Join(dir, "lacylights.db.pre-fk-20200101T000000Z.bak.partial")
 	require.NoError(t, os.WriteFile(stale, []byte("abc"), 0o600))
 	captureLog(t)
 
 	report, err := EnforceForeignKeys(db, path, enforceOpts())
 	require.NoError(t, err)
 	assert.True(t, report.Enforce)
-	assert.Equal(t, path+enforceBackupSuffix, report.BackupPath)
+	assert.Equal(t, enforceBackup(path), report.BackupPath)
 	backup := openReadOnlyCopy(t, report.BackupPath)
 	assert.Equal(t, int64(1), queryCount(t, backup, "SELECT count(*) FROM fixture_instances"))
 
 	assert.NoFileExists(t, stale)
-	assert.Equal(t, []string{path + enforceBackupSuffix}, preFKFiles(t, path))
+	assert.Equal(t, []string{enforceBackup(path)}, preFKFiles(t, path))
 }
 
 func TestEnforceForeignKeys_InMemory_SkipsBackup(t *testing.T) {
@@ -364,6 +566,7 @@ func TestEnforceForeignKeys_InMemoryConnectionWithFileLikePath_SkipsBackup(t *te
 	assert.True(t, report.Enforce)
 	assert.Equal(t, "", report.BackupPath)
 	assert.Empty(t, preFKFiles(t, dbPath))
+	assert.NoDirExists(t, filepath.Join(dir, "backups"))
 }
 
 func TestEnforceForeignKeys_RefusesWhenForeignKeysOn(t *testing.T) {
@@ -451,7 +654,8 @@ func TestCleanupForeignKeyViolations_MultiColumnForeignKeyReported(t *testing.T)
 
 func TestBackupPath(t *testing.T) {
 	got := BackupPath("/d/lacylights.db", time.Date(2026, 12, 1, 4, 5, 7, 0, time.FixedZone("EST", -5*3600)))
-	assert.Equal(t, "/d/lacylights.db.pre-fk-20261201T090507Z.bak", got)
+	assert.Equal(t, "/d/backups/lacylights.db.pre-fk-20261201T090507Z.bak", got)
+	assert.Equal(t, "backups/x.db.pre-fk-20261201T090507Z.bak", BackupPath("x.db", enforceNow))
 }
 
 func TestVacuumInto_WritesReadableCopy(t *testing.T) {
@@ -511,6 +715,9 @@ func TestEnforceForeignKeys_BackupIsOwnerOnly(t *testing.T) {
 	info, err := os.Stat(report.BackupPath)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	dirInfo, err := os.Stat(filepath.Dir(report.BackupPath))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), dirInfo.Mode().Perm())
 }
 
 // A destination that cannot be created (here: its directory is gone) fails

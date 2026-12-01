@@ -98,7 +98,7 @@ func foreignKeyViolationRows(t *testing.T, db *gorm.DB) int {
 
 func preFKBackups(t *testing.T, dbPath string) []string {
 	t.Helper()
-	files, err := filepath.Glob(dbPath + ".pre-fk-*.bak")
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(dbPath), "backups", filepath.Base(dbPath)+".pre-fk-*.bak"))
 	require.NoError(t, err)
 	return files
 }
@@ -274,6 +274,53 @@ func TestPrepareDatabase_SecondBootIsNoOp(t *testing.T) {
 	assert.NotContains(t, logs.String(), "backup written")
 	assert.Contains(t, logs.String(), "Foreign key enforcement ON")
 	assert.Equal(t, firstSchemas, tableSchemas(t, db))
+}
+
+// A device that boots with FKs OFF because of an unrepairable violation
+// takes no new backup on later boots that change nothing, and a new one on
+// the boot that finds new repairable orphans.
+func TestPrepareDatabase_FKOffDevice_BacksUpOnlyBootsThatChangeData(t *testing.T) {
+	cfg, path := startupConfig(t)
+	setup := openFKOffSetupDB(t, cfg)
+	execStatements(t, setup,
+		"INSERT INTO projects (id, name) VALUES ('p1', 'Project')",
+		"INSERT INTO cue_lists (id, name, project_id) VALUES ('cl1', 'CL', 'p1')",
+		"INSERT INTO cues (id, name, cue_number, cue_list_id, look_id) VALUES ('c1', 'Cue', 1, 'cl1', 'missing-look')",
+	)
+	require.NoError(t, database.Close())
+	captureStartupLog(t)
+
+	// First boot: the schema is rebuilt, so a backup is taken; FKs stay OFF.
+	db := bootDatabase(t, cfg)
+	require.Equal(t, 0, foreignKeysPragma(t, db))
+	first := preFKBackups(t, path)
+	require.Len(t, first, 1)
+	assert.Equal(t, filepath.Join(filepath.Dir(path), "backups"), filepath.Dir(first[0]))
+
+	// Second boot: only the unrepairable violation is left; no new backup.
+	require.NoError(t, database.Close())
+	logs := captureStartupLog(t)
+	db = bootDatabase(t, cfg)
+	assert.Equal(t, 0, foreignKeysPragma(t, db))
+	assert.Equal(t, first, preFKBackups(t, path))
+	assert.NotContains(t, logs.String(), "backup written")
+
+	// While FKs are OFF the app writes an orphan; the next boot backs up
+	// before deleting it. (Distinct second for the backup name.)
+	execStatements(t, db,
+		"INSERT INTO instance_channels (id, fixture_id, `offset`, name) VALUES ('ic-new', 'no-such-fixture', 0, 'Dimmer')")
+	require.NoError(t, database.Close())
+	logs = captureStartupLog(t)
+	db = bootDatabase(t, cfg)
+	assert.Equal(t, 0, foreignKeysPragma(t, db))
+	backups := preFKBackups(t, path)
+	require.Len(t, backups, 2)
+	assert.Contains(t, logs.String(), "Foreign keys: backup written to "+backups[1])
+	assert.Zero(t, countWhere(t, db, "SELECT count(*) FROM instance_channels WHERE id = 'ic-new'"))
+	saved, err := gorm.Open(sqlite.Open(backups[1]), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	t.Cleanup(func() { closeGormDB(saved) })
+	assert.Equal(t, int64(1), countWhere(t, saved, "SELECT count(*) FROM instance_channels WHERE id = 'ic-new'"))
 }
 
 func TestPrepareDatabase_ReconnectFailure_BootsWithForeignKeysOff(t *testing.T) {
