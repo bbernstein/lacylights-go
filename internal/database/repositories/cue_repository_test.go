@@ -36,6 +36,7 @@ func TestCueListRepository_Delete_CascadesCues(t *testing.T) {
 		}
 	}
 	mkCue := func(cueListID string, number float64) *models.Cue {
+		t.Helper()
 		cue := &models.Cue{ID: cuid.New(), Name: "Cue", CueNumber: number, CueListID: cueListID, LookID: look.ID}
 		if err := db.Create(cue).Error; err != nil {
 			t.Fatalf("cue %v in %s: %v", number, cueListID, err)
@@ -66,7 +67,10 @@ func TestCueListRepository_Delete_CascadesCues(t *testing.T) {
 		t.Errorf("FindByID(a) after delete = %+v, %v; want nil, nil", got, err)
 	}
 
-	// Review Focus 1: list B's cue is untouched.
+	// Scoping: deleting list A leaves list B and its cue untouched.
+	if gotB, err := repo.FindByID(ctx, b.ID); err != nil || gotB == nil {
+		t.Errorf("FindByID(b) after deleting a = %+v, %v; want list B, nil", gotB, err)
+	}
 	bCues, err := cueRepo.FindByCueListID(ctx, b.ID)
 	if err != nil {
 		t.Fatalf("FindByCueListID(b): %v", err)
@@ -75,7 +79,7 @@ func TestCueListRepository_Delete_CascadesCues(t *testing.T) {
 		t.Errorf("list B cues = %+v, want exactly cue %s", bCues, bCue.ID)
 	}
 
-	// Review Focus 2: a nonexistent ID is a no-op that returns nil.
+	// A nonexistent ID is a no-op that returns nil and touches nothing.
 	if err := repo.Delete(ctx, "nonexistent-id"); err != nil {
 		t.Errorf("Delete(nonexistent) = %v, want nil", err)
 	}

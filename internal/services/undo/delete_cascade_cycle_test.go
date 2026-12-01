@@ -166,7 +166,9 @@ func TestService_UndoRedo_FixtureInstanceDelete_UndoRedoUndo(t *testing.T) {
 		t.Fatalf("snapshot should include the fixture and 1 channel, got %+v", prev)
 	}
 
-	// Delete the way the resolver does: channels first, then the fixture.
+	// Delete with raw db.Delete calls (channels, then the fixture), so this
+	// first delete leaves no orphans whatever the repository does. The
+	// repository Delete cascade under test runs on the redo step below.
 	if err := db.Delete(&models.InstanceChannel{}, "fixture_id = ?", fixture.ID).Error; err != nil {
 		t.Fatalf("Failed to delete channels: %v", err)
 	}
@@ -234,7 +236,9 @@ func TestService_UndoRedo_CueListDelete_UndoRedoUndo(t *testing.T) {
 		t.Fatalf("snapshot should include the cue list and 1 cue, got %+v", prev)
 	}
 
-	// Delete the way the resolver does: cues first, then the cue list.
+	// Delete with raw db.Delete calls (cues, then the cue list), so this
+	// first delete leaves no orphans whatever the repository does. The
+	// repository Delete cascade under test runs on the redo step below.
 	if err := db.Delete(&models.Cue{}, "cue_list_id = ?", cueList.ID).Error; err != nil {
 		t.Fatalf("Failed to delete cues: %v", err)
 	}

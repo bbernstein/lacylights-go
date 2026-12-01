@@ -86,10 +86,13 @@ func (r *FixtureRepository) Update(ctx context.Context, fixture *models.FixtureI
 //
 // SQLite foreign keys are off and the FixtureInstance.Channels association
 // has no delete constraint (GORM does not delete has-many children on
-// Delete unless they are Select-ed), so nothing cascades on its own. The undo service calls Delete directly;
-// leftover channel rows would keep their IDs and collide with the snapshot
-// IDs when undo/redo recreates the fixture (go#119: UNIQUE constraint
-// failed: instance_channels.id).
+// Delete unless they are Select-ed), so nothing cascades on its own. The
+// undo service calls Delete directly; leftover channel rows would keep
+// their IDs and collide with the snapshot IDs when undo/redo recreates the
+// fixture (go#119: UNIQUE constraint failed: instance_channels.id).
+//
+// Look fixture_values and effect_fixtures rows are not removed here
+// (tracked in #120 and the FK1 delete-path work).
 //
 // GORM's tag-based cascade on a composite-PK junction is unreliable, so
 // group memberships are also removed explicitly here.
