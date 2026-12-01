@@ -81,12 +81,26 @@ func (r *FixtureRepository) Update(ctx context.Context, fixture *models.FixtureI
 	return r.db.WithContext(ctx).Save(fixture).Error
 }
 
-// Delete deletes a fixture instance by ID, also removing any
-// FixtureGroupMember rows that reference it (cascade-on-fixture-delete).
+// Delete deletes a fixture instance by ID and, in one transaction, its
+// InstanceChannel rows and the FixtureGroupMember rows that reference it.
+//
+// SQLite foreign keys are off and the FixtureInstance.Channels association
+// has no delete constraint (GORM does not delete has-many children on
+// Delete unless they are Select-ed), so nothing cascades on its own. The
+// undo service calls Delete directly; leftover channel rows would keep
+// their IDs and collide with the snapshot IDs when undo/redo recreates the
+// fixture (go#119: UNIQUE constraint failed: instance_channels.id).
+//
+// Look fixture_values and effect_fixtures rows are not removed here
+// (tracked in #120 and the FK1 delete-path work).
+//
 // GORM's tag-based cascade on a composite-PK junction is unreliable, so
-// we do this explicitly in a transaction.
+// group memberships are also removed explicitly here.
 func (r *FixtureRepository) Delete(ctx context.Context, id string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&models.InstanceChannel{}, "fixture_id = ?", id).Error; err != nil {
+			return err
+		}
 		if err := tx.Delete(&models.FixtureGroupMember{}, "fixture_id = ?", id).Error; err != nil {
 			return err
 		}

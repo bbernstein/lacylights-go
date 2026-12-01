@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/bbernstein/lacylights-go/internal/database/models"
+	"github.com/lucsky/cuid"
 )
 
 func TestFixtureRepository_Create_DefaultsRefIDToID(t *testing.T) {
@@ -454,5 +455,89 @@ func TestFixtureRepository_FindAllModesAndCountChannels(t *testing.T) {
 	}
 	if _, ok := counts[noChannels.ID]; ok {
 		t.Errorf("B should be absent from counts")
+	}
+}
+
+// TestFixtureRepository_Delete_CascadesInstanceChannels pins go#119: Delete
+// must remove the fixture's instance_channels rows (and its group
+// memberships) in the same transaction, scoped to the deleted fixture only.
+// SQLite FKs are off, so leftover channel rows would keep their IDs and
+// collide when undo/redo recreates the fixture from a snapshot.
+func TestFixtureRepository_Delete_CascadesInstanceChannels(t *testing.T) {
+	testDB, cleanup := setupTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	repo := NewFixtureRepository(testDB.DB)
+
+	def := &models.FixtureDefinition{Manufacturer: "Generic", Model: "RGB", Type: "DIMMER"}
+	if err := repo.CreateDefinition(ctx, def); err != nil {
+		t.Fatalf("def: %v", err)
+	}
+	mk := func(name string, ch ...models.InstanceChannel) *models.FixtureInstance {
+		fi := &models.FixtureInstance{ProjectID: "p1", DefinitionID: def.ID, Name: name}
+		if err := repo.CreateWithChannels(ctx, fi, ch); err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		return fi
+	}
+	a := mk("A",
+		models.InstanceChannel{Offset: 0, Name: "I", Type: "INTENSITY"},
+		models.InstanceChannel{Offset: 1, Name: "R", Type: "COLOR_R"},
+	)
+	b := mk("B",
+		models.InstanceChannel{Offset: 0, Name: "I", Type: "INTENSITY"},
+	)
+	bChannels, err := repo.GetInstanceChannels(ctx, b.ID)
+	if err != nil || len(bChannels) != 1 {
+		t.Fatalf("b channels before delete: %v, %v", bChannels, err)
+	}
+	bChannelID := bChannels[0].ID
+
+	g := &models.FixtureGroup{ID: cuid.New(), RefID: cuid.New(), ProjectID: "p1", Name: "G"}
+	if err := testDB.DB.Create(g).Error; err != nil {
+		t.Fatalf("group: %v", err)
+	}
+	if err := testDB.DB.Create(&models.FixtureGroupMember{GroupID: g.ID, FixtureID: a.ID, OrderIndex: 0}).Error; err != nil {
+		t.Fatalf("group member: %v", err)
+	}
+
+	count := func(model any, where string, arg any) int64 {
+		t.Helper()
+		var n int64
+		if err := testDB.DB.Model(model).Where(where, arg).Count(&n).Error; err != nil {
+			t.Fatalf("count: %v", err)
+		}
+		return n
+	}
+
+	if err := repo.Delete(ctx, a.ID); err != nil {
+		t.Fatalf("Delete(a): %v", err)
+	}
+	if n := count(&models.InstanceChannel{}, "fixture_id = ?", a.ID); n != 0 {
+		t.Errorf("instance_channels for deleted fixture = %d, want 0", n)
+	}
+	if n := count(&models.FixtureGroupMember{}, "fixture_id = ?", a.ID); n != 0 {
+		t.Errorf("fixture_group_members for deleted fixture = %d, want 0", n)
+	}
+	got, err := repo.FindByID(ctx, a.ID)
+	if err != nil || got != nil {
+		t.Errorf("FindByID(a) after delete = %v, %v; want nil, nil", got, err)
+	}
+
+	// Scoping: fixture B's channel is untouched.
+	bAfter, err := repo.GetInstanceChannels(ctx, b.ID)
+	if err != nil {
+		t.Fatalf("b channels after delete: %v", err)
+	}
+	if len(bAfter) != 1 || bAfter[0].ID != bChannelID {
+		t.Errorf("b channels after delete = %+v, want 1 channel with ID %s", bAfter, bChannelID)
+	}
+
+	// Missing parent: no error, no side effects.
+	if err := repo.Delete(ctx, "nonexistent-id"); err != nil {
+		t.Errorf("Delete(nonexistent) = %v, want nil", err)
+	}
+	if n := count(&models.InstanceChannel{}, "fixture_id = ?", b.ID); n != 1 {
+		t.Errorf("b channels after nonexistent delete = %d, want 1", n)
 	}
 }
