@@ -116,6 +116,73 @@ func TestLookRepository_ReplaceFixtureValues(t *testing.T) {
 	}
 }
 
+func TestLookRepository_MergeFixtureValues(t *testing.T) {
+	tdb, cleanup := setupTestDBCanonicalFK(t)
+	defer cleanup()
+	ctx := context.Background()
+	db := tdb.DB
+	repo := NewLookRepository(db)
+	seedReplaceProject(t, db)
+	if err := db.Create(&models.Look{ID: "l", RefID: "l", Name: "Original", ProjectID: "p"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.FixtureValue{ID: "fv", LookID: "l", FixtureID: "f1", Channels: "[]"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	values := func() []models.FixtureValue {
+		var out []models.FixtureValue
+		if err := db.Where("look_id = ?", "l").Order("fixture_id").Find(&out).Error; err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	name := func() string {
+		var l models.Look
+		if err := db.First(&l, "id = ?", "l").Error; err != nil {
+			t.Fatal(err)
+		}
+		return l.Name
+	}
+	update := models.FixtureValue{ID: "fv", LookID: "l", FixtureID: "f1", Channels: `[{"offset":0,"value":1}]`}
+
+	// A missing fixture rolls back the save, the update and the earlier insert.
+	err := repo.MergeFixtureValues(ctx, "l", &models.Look{ID: "l", RefID: "l", Name: "Renamed", ProjectID: "p"},
+		[]models.FixtureValue{update},
+		[]models.FixtureValue{{FixtureID: "f2", Channels: "[]"}, {FixtureID: "missing", Channels: "[]"}})
+	requireFKError(t, err)
+	if got := values(); len(got) != 1 || got[0].ID != "fv" || got[0].Channels != "[]" {
+		t.Errorf("after failed merge: values = %+v, want only fv, unchanged", got)
+	}
+	if got := name(); got != "Original" {
+		t.Errorf("after failed merge: name = %q, want Original", got)
+	}
+
+	// Without a look, only the values are merged.
+	if err := repo.MergeFixtureValues(ctx, "l", nil, []models.FixtureValue{update},
+		[]models.FixtureValue{{FixtureID: "f2", Channels: "[]"}}); err != nil {
+		t.Fatalf("MergeFixtureValues: %v", err)
+	}
+	got := values()
+	if len(got) != 2 || got[0].ID != "fv" || got[0].Channels != update.Channels ||
+		got[1].FixtureID != "f2" || got[1].ID == "" || got[1].LookID != "l" {
+		t.Errorf("after merge: values = %+v, want fv updated and a new value on f2", got)
+	}
+	if got := name(); got != "Original" {
+		t.Errorf("after merge without a look: name = %q, want Original", got)
+	}
+
+	// With a look, the row is saved too.
+	if err := repo.MergeFixtureValues(ctx, "l", &models.Look{ID: "l", RefID: "l", Name: "Renamed", ProjectID: "p"}, nil, nil); err != nil {
+		t.Fatalf("MergeFixtureValues: %v", err)
+	}
+	if got := name(); got != "Renamed" {
+		t.Errorf("after merge with a look: name = %q, want Renamed", got)
+	}
+	if got := values(); len(got) != 2 {
+		t.Errorf("after merge with a look and no values: values = %+v, want the 2 values kept", got)
+	}
+}
+
 func TestLookBoardRepository_RestoreWithButtons(t *testing.T) {
 	tdb, cleanup := setupTestDBCanonicalFK(t)
 	defer cleanup()

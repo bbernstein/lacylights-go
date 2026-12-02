@@ -342,3 +342,51 @@ func replacementFixtureValues(lookID string, inputs []*generated.FixtureValueInp
 	}
 	return values, nil
 }
+
+// mergedFixtureValues works out how inputs merge into a look's existing
+// fixture values, before anything is written (for
+// LookRepository.MergeFixtureValues). An input whose fixture already has a
+// value updates that value's channels when overwrite is true and is skipped
+// otherwise; the update keeps the existing row's ID and lookOrder. Any other
+// input becomes a new value whose lookOrder is the input's lookOrder when set,
+// else one more than the highest lookOrder so far (existing values and
+// earlier new ones). A channel serialization error is returned before any
+// write.
+func mergedFixtureValues(lookID string, existing []models.FixtureValue, inputs []*generated.FixtureValueInput, overwrite bool) (updates, inserts []models.FixtureValue, err error) {
+	existingMap := make(map[string]*models.FixtureValue, len(existing))
+	maxOrder := -1
+	for i := range existing {
+		existingMap[existing[i].FixtureID] = &existing[i]
+		if existing[i].LookOrder != nil && *existing[i].LookOrder > maxOrder {
+			maxOrder = *existing[i].LookOrder
+		}
+	}
+
+	for _, fv := range inputs {
+		channelsJSON, err := serializeSparseChannels(fv.Channels)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to serialize channels for fixture %s: %w", fv.FixtureID, err)
+		}
+
+		if current, exists := existingMap[fv.FixtureID]; exists {
+			if overwrite {
+				current.Channels = channelsJSON
+				updates = append(updates, *current)
+			}
+			continue
+		}
+
+		maxOrder++
+		lookOrder := maxOrder
+		if fv.LookOrder.IsSet() && fv.LookOrder.Value() != nil {
+			lookOrder = *fv.LookOrder.Value()
+		}
+		inserts = append(inserts, models.FixtureValue{
+			LookID:    lookID,
+			FixtureID: fv.FixtureID,
+			Channels:  channelsJSON,
+			LookOrder: &lookOrder,
+		})
+	}
+	return updates, inserts, nil
+}

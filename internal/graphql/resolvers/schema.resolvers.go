@@ -2232,50 +2232,15 @@ func (r *mutationResolver) AddFixturesToLook(ctx context.Context, lookID string,
 		return nil, err
 	}
 
-	// Build a map of existing fixture IDs
-	existingMap := make(map[string]*models.FixtureValue)
-	maxOrder := -1
-	for i := range existingValues {
-		existingMap[existingValues[i].FixtureID] = &existingValues[i]
-		if existingValues[i].LookOrder != nil && *existingValues[i].LookOrder > maxOrder {
-			maxOrder = *existingValues[i].LookOrder
-		}
+	// Merge the values in one transaction. If a value is rejected (for
+	// example by the fixture_values.fixture_id foreign key, for a fixture ID
+	// that does not exist), nothing changes and no undo is recorded.
+	updates, inserts, err := mergedFixtureValues(lookID, existingValues, fixtureValues, overwrite)
+	if err != nil {
+		return nil, err
 	}
-
-	// Process each fixture value
-	for _, fv := range fixtureValues {
-		channelsJSON, err := serializeSparseChannels(fv.Channels)
-		if err != nil {
-			return nil, fmt.Errorf("failed to serialize channels for fixture %s: %w", fv.FixtureID, err)
-		}
-
-		if existing, exists := existingMap[fv.FixtureID]; exists {
-			if overwrite {
-				// Update existing fixture value
-				existing.Channels = channelsJSON
-				if err := r.LookRepo.UpdateFixtureValue(ctx, existing); err != nil {
-					return nil, fmt.Errorf("failed to update fixture value: %w", err)
-				}
-			}
-			// Skip if not overwriting
-		} else {
-			// Add new fixture value
-			maxOrder++
-			lookOrder := maxOrder
-			if fv.LookOrder.IsSet() && fv.LookOrder.Value() != nil {
-				lookOrder = *fv.LookOrder.Value()
-			}
-
-			fixtureValue := &models.FixtureValue{
-				LookID:    lookID,
-				FixtureID: fv.FixtureID,
-				Channels:  channelsJSON,
-				LookOrder: &lookOrder,
-			}
-			if err := r.LookRepo.CreateFixtureValue(ctx, fixtureValue); err != nil {
-				return nil, fmt.Errorf("failed to create fixture value: %w", err)
-			}
-		}
+	if err := r.LookRepo.MergeFixtureValues(ctx, lookID, nil, updates, inserts); err != nil {
+		return nil, fmt.Errorf("failed to add fixture values to look: %w", err)
 	}
 
 	// Re-apply the look if it's currently active
@@ -2383,66 +2348,36 @@ func (r *mutationResolver) UpdateLookPartial(ctx context.Context, lookID string,
 		if err := r.LookRepo.ReplaceFixtureValues(ctx, lookID, save, values); err != nil {
 			return nil, fmt.Errorf("failed to update look and replace its fixture values: %w", err)
 		}
+	} else if len(fixtureValues) > 0 {
+		// Merge fixture values: save the look (when it changed), update the
+		// values of fixtures already in the look and insert the others, in
+		// one transaction. If a value is rejected (for example by the
+		// fixture_values.fixture_id foreign key), nothing changes: the look
+		// keeps its name, description and values, and no undo is recorded.
+		existingValues, err := r.LookRepo.GetFixtureValues(ctx, lookID)
+		if err != nil {
+			return nil, err
+		}
+		updates, inserts, err := mergedFixtureValues(lookID, existingValues, fixtureValues, true)
+		if err != nil {
+			return nil, err
+		}
+		var save *models.Look
+		if updated {
+			save = look
+		}
+		if err := r.LookRepo.MergeFixtureValues(ctx, lookID, save, updates, inserts); err != nil {
+			return nil, fmt.Errorf("failed to update look and merge its fixture values: %w", err)
+		}
 	} else if updated {
 		if err := r.LookRepo.Update(ctx, look); err != nil {
 			return nil, err
 		}
 	}
 
-	// Notify cue lists if name changed
+	// Notify cue lists if name changed (only after the change committed)
 	if nameChanged {
 		r.notifyLookNameChange(ctx, lookID, *name)
-	}
-
-	// Merge fixture values if provided
-	if len(fixtureValues) > 0 && merge {
-		// Get existing fixture values for merge logic
-		existingValues, err := r.LookRepo.GetFixtureValues(ctx, lookID)
-		if err != nil {
-			return nil, err
-		}
-
-		existingMap := make(map[string]*models.FixtureValue)
-		maxOrder := -1
-		for i := range existingValues {
-			existingMap[existingValues[i].FixtureID] = &existingValues[i]
-			if existingValues[i].LookOrder != nil && *existingValues[i].LookOrder > maxOrder {
-				maxOrder = *existingValues[i].LookOrder
-			}
-		}
-
-		// Process each fixture value
-		for _, fv := range fixtureValues {
-			channelsJSON, err := serializeSparseChannels(fv.Channels)
-			if err != nil {
-				return nil, fmt.Errorf("failed to serialize channels for fixture %s: %w", fv.FixtureID, err)
-			}
-
-			if existing, exists := existingMap[fv.FixtureID]; exists {
-				// Update existing fixture value
-				existing.Channels = channelsJSON
-				if err := r.LookRepo.UpdateFixtureValue(ctx, existing); err != nil {
-					return nil, fmt.Errorf("failed to update fixture value: %w", err)
-				}
-			} else {
-				// Add new fixture value
-				maxOrder++
-				lookOrder := maxOrder
-				if fv.LookOrder.IsSet() && fv.LookOrder.Value() != nil {
-					lookOrder = *fv.LookOrder.Value()
-				}
-
-				fixtureValue := &models.FixtureValue{
-					LookID:    lookID,
-					FixtureID: fv.FixtureID,
-					Channels:  channelsJSON,
-					LookOrder: &lookOrder,
-				}
-				if err := r.LookRepo.CreateFixtureValue(ctx, fixtureValue); err != nil {
-					return nil, fmt.Errorf("failed to create fixture value: %w", err)
-				}
-			}
-		}
 	}
 
 	// Re-apply the look if it's currently active
@@ -2484,6 +2419,9 @@ func (r *mutationResolver) BulkUpdateLooksPartial(ctx context.Context, input gen
 			mergeFixtures = lookUpdate.MergeFixtures.Value()
 		}
 
+		// Each look is updated atomically (UpdateLookPartial runs one
+		// transaction per look). Looks updated before a failing one stay
+		// updated: there is no transaction across looks.
 		look, err := r.UpdateLookPartial(ctx, lookUpdate.LookID, name, description, fixtureValues, mergeFixtures)
 		if err != nil {
 			return nil, fmt.Errorf("failed to update look %s: %w", lookUpdate.LookID, err)

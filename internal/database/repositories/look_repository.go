@@ -284,6 +284,43 @@ func (r *LookRepository) UpdateFixtureValue(ctx context.Context, value *models.F
 	return r.db.WithContext(ctx).Save(value).Error
 }
 
+// MergeFixtureValues merges fixture values into a look in one transaction.
+// When look is non-nil, it is saved first (a full-row Save, like Update) in
+// the same transaction. Then each of updates is saved (a full-row Save, like
+// UpdateFixtureValue), in order, and each of inserts is created, in order,
+// with LookID set to lookID and a new ID when it has none. Nothing is
+// deleted.
+//
+// If any step fails, for example an insert that the fixture_values.fixture_id
+// foreign key rejects because the fixture does not exist, the whole change
+// rolls back: the look keeps its previous row and fixture values, and the
+// error is returned. Outside a transaction, the look row and the values
+// written before the failing one would stay changed instead.
+func (r *LookRepository) MergeFixtureValues(ctx context.Context, lookID string, look *models.Look, updates, inserts []models.FixtureValue) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if look != nil {
+			if err := tx.Save(look).Error; err != nil {
+				return err
+			}
+		}
+		for i := range updates {
+			if err := tx.Save(&updates[i]).Error; err != nil {
+				return err
+			}
+		}
+		for i := range inserts {
+			if inserts[i].ID == "" {
+				inserts[i].ID = cuid.New()
+			}
+			inserts[i].LookID = lookID
+			if err := tx.Create(&inserts[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // MapByRefID resolves a batch of (projectID, refID) pairs in one query.
 // Returns a map keyed by refID; unresolved refIDs are absent from the map.
 func (r *LookRepository) MapByRefID(ctx context.Context, projectID string, refIDs []string) (map[string]string, error) {
