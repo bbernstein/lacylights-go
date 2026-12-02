@@ -1147,6 +1147,22 @@ func (r *Resolver) updateDevicePermissions(ctx context.Context, deviceID string,
 	return &device, nil
 }
 
+// maskedDeviceFingerprint replaces a device fingerprint the caller may not see.
+const maskedDeviceFingerprint = "********"
+
+// visibleDeviceFingerprint returns the fingerprint of device to a system admin and
+// to the device itself, and the mask to everyone else. With auth off, every caller
+// counts as an admin. The mask is a non-null string because the field is String!.
+func (r *Resolver) visibleDeviceFingerprint(ctx context.Context, device *models.Device) string {
+	if r.requireAdmin(ctx) == nil {
+		return device.Fingerprint
+	}
+	if caller := middleware.GetDeviceFromContext(ctx); caller != nil && caller.ID == device.ID {
+		return device.Fingerprint
+	}
+	return maskedDeviceFingerprint
+}
+
 // Session management
 
 // revokeSession revokes a specific session (admin only).

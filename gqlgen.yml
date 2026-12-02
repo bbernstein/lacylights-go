@@ -57,6 +57,8 @@ models:
         resolver: true
   Device:
     fields:
+      fingerprint:
+        resolver: true
       groups:
         resolver: true
   FixtureDefinition:
