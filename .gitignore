@@ -26,8 +26,10 @@ cov.html
 *.db-wal
 
 # Pre-foreign-key-enforcement backups (full database copies with password
-# hashes and tokens; written to <dbdir>/backups/, never commit them)
-backups/
+# hashes and tokens; written to <dbdir>/backups/, never commit them).
+# /backups/ is the folder for the default DATABASE_URL (file:./dev.db); the
+# file patterns below match backups next to a database in any folder.
+/backups/
 *.pre-fk-*.bak
 *.bak.partial
 
