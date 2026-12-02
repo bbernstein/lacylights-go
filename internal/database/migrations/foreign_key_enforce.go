@@ -56,10 +56,18 @@ type ForeignKeyReport struct {
 // BackupDirName is the folder, in the directory that holds the database
 // file, where the pre-enforcement backups are written. The folder holds full
 // database copies (password hashes, tokens), so it is git-ignored and created
-// 0700. Platform updaters must preserve it across updates: rpi does
-// (lacylights-rpi#76), and the mac updater does from lacylights-mac#54 on
-// (lacylights-mac#56). A mac release that includes that fix must ship
-// before, or with, the first mac release that bundles this code.
+// 0700.
+//
+// Platform updaters must keep this folder, and the database's -wal and -shm
+// files, when they replace the backend. The rpi updater does
+// (lacylights-rpi#76). The mac app does from v1.4.0 on (lacylights-mac#54);
+// installed mac apps older than that keep none of them. The mac app does not
+// bundle this server: whatever its own version, it downloads each new go
+// release, so a fixed mac release protects only the users who install it.
+// The mitigation is to release mac v1.4.0 before go v0.7.0 (the first release
+// with this code), and, before the go release after that (the first update
+// that can delete these files), to have the frontend show users of older mac
+// apps an "update the mac app first" banner (lacylights-fe#223).
 const BackupDirName = "backups"
 
 // KeepBackups is how many pre-enforcement backups of one database are kept.
