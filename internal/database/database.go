@@ -189,8 +189,8 @@ func connectionDSN(dbPath string, foreignKeys bool) string {
 
 // PathFromURL returns the database file path in a DATABASE_URL: it strips a
 // leading `file:` and everything from the first `?`.
-func PathFromURL(url string) string {
-	path := strings.TrimPrefix(url, "file:")
+func PathFromURL(rawURL string) string {
+	path := strings.TrimPrefix(rawURL, "file:")
 	if i := strings.Index(path, "?"); i >= 0 {
 		path = path[:i]
 	}

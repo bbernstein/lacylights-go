@@ -101,7 +101,9 @@ The GraphQL schema at `internal/graphql/schema/schema.graphql` is the **source o
 - A boot that changes data first writes `<db dir>/backups/<db>.pre-fk-<UTC>.bak` (0600, folder 0700);
   the newest `KeepBackups` (3) are kept.
 - Every connection uses `_txlock=immediate`, so every transaction takes the write lock at BEGIN.
-  Use plain reads, not transactions, for read-only work.
+  Use plain reads, not transactions, for read-only work. The one exception is `anyRepairable` in the
+  startup FK step: its temporary taint table must stay on one connection, and nothing else uses the
+  database yet.
 
 ### Error Handling
 - Return structured GraphQL errors for client-facing issues

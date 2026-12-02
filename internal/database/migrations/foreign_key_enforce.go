@@ -57,8 +57,9 @@ type ForeignKeyReport struct {
 // file, where the pre-enforcement backups are written. The folder holds full
 // database copies (password hashes, tokens), so it is git-ignored and created
 // 0700. Platform updaters must preserve it across updates: rpi does
-// (lacylights-rpi#76); the mac updater does not yet (lacylights-mac#56), and
-// that fix must ship before a release with this code reaches mac.
+// (lacylights-rpi#76), and the mac updater does from lacylights-mac#54 on
+// (lacylights-mac#56). A mac release that includes that fix must ship
+// before, or with, the first mac release that bundles this code.
 const BackupDirName = "backups"
 
 // KeepBackups is how many pre-enforcement backups of one database are kept.
@@ -206,7 +207,10 @@ func EnforceForeignKeys(db *gorm.DB, dbPath string, opts EnforceOptions) (Foreig
 // It uses cleanup's own condition and the same project taint, so rows that
 // cleanup keeps (a parent a Report child still uses, or any row of a tainted
 // purged project) do not count. It runs in its own transaction because the
-// taint lives in a temporary table, which belongs to one connection.
+// taint lives in a temporary table, which belongs to one connection. Under
+// `_txlock=immediate` that transaction takes the write lock at BEGIN even
+// though the check changes no data. This is accepted: it runs once, during
+// startup, before anything else uses the database.
 func anyRepairable(db *gorm.DB, violations []violationGroup) (bool, error) {
 	var found bool
 	err := db.Transaction(func(tx *gorm.DB) error {
