@@ -323,6 +323,52 @@ func TestConnect_URLTurnsForeignKeysOn_ConnectionStaysOff(t *testing.T) {
 	}
 }
 
+func TestMentionsForeignKeys_DecodesQuery(t *testing.T) {
+	cases := map[string]bool{
+		"./x.db":                                   false,
+		"./x.db?cache=shared":                      false,
+		"./x.db?_pragma=busy_timeout(1)":           false,
+		"./x.db?_pragma=foreign_keys(1)":           true,
+		"./x.db?_pragma=foreign%5Fkeys(1)":         true,
+		"./x.db?_pragma=%66oreign_keys(1)":         true,
+		"./x.db?%5Fpragma=%66oreign%5Fkeys(1)":     true,
+		"./x.db?_pragma=FOREIGN%5FKEYS(1)":         true,
+		"./x.db?_pragma=%66oreign_keys(1)&bad=%zz": true,  // ParseQuery keeps the good pairs
+		"./x.db?_pragma=busy_timeout(1)&bad=%zz":   false, // bad escape: the driver refuses the URL
+	}
+	for dbPath, want := range cases {
+		if got := mentionsForeignKeys(dbPath); got != want {
+			t.Errorf("mentionsForeignKeys(%q) = %v, want %v", dbPath, got, want)
+		}
+	}
+}
+
+func TestConnectionDSN_EncodedForeignKeysPragmaOverriddenWhenOff(t *testing.T) {
+	for _, url := range []string{
+		"./x.db?_pragma=foreign%5Fkeys(1)",
+		"./x.db?_pragma=%66oreign_keys(1)",
+		"./x.db?%5Fpragma=%66oreign%5Fkeys(1)",
+	} {
+		got := connectionDSN(url, false)
+		if !strings.HasSuffix(got, "&_pragma=foreign_keys(0)") {
+			t.Errorf("connectionDSN(%q, false) = %q, want a trailing _pragma=foreign_keys(0)", url, got)
+		}
+	}
+}
+
+func TestConnect_EncodedURLTurnsForeignKeysOn_ConnectionStaysOff(t *testing.T) {
+	DB = nil
+	path := filepath.Join(t.TempDir(), "fk-encoded-url.db")
+	db, err := Connect(Config{URL: "file:" + path + "?_pragma=%66oreign%5Fkeys(1)", MaxIdleConn: 1, MaxOpenConn: 1})
+	if err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	t.Cleanup(func() { _ = Close() })
+	if v := foreignKeysPragma(t, db); v != 0 {
+		t.Fatalf("foreign_keys = %d, want 0 (Config.ForeignKeys is false; the URL's encoded pragma must be overridden)", v)
+	}
+}
+
 func TestTimeFormatSkipsTxLock(t *testing.T) {
 	cases := map[string]bool{
 		"./x.db":                                      false,

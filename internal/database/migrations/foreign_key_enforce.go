@@ -85,7 +85,11 @@ func BackupPath(dbPath string, now time.Time) string {
 }
 
 // VacuumInto writes a consistent copy of db to destPath with VACUUM INTO.
-// It must not run inside a transaction, and destPath must not exist.
+// It must not run inside a transaction, and destPath must not exist or must
+// be an empty file. writeBackup pre-creates an empty destPath with mode 0600
+// so that the copy, which holds password hashes and session tokens, is never
+// readable by other users; VACUUM INTO writes into that file and keeps the
+// mode.
 func VacuumInto(db *gorm.DB, destPath string) error {
 	if err := db.Exec("VACUUM INTO ?", destPath).Error; err != nil {
 		return fmt.Errorf("VACUUM INTO %s: %w", destPath, err)

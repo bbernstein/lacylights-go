@@ -181,10 +181,34 @@ func connectionDSN(dbPath string, foreignKeys bool) string {
 	dsn := buildDSN(dbPath) + "&_txlock=immediate"
 	if foreignKeys {
 		dsn += "&_pragma=foreign_keys(1)"
-	} else if strings.Contains(strings.ToLower(dbPath), "foreign_keys") {
+	} else if mentionsForeignKeys(dbPath) {
 		dsn += "&_pragma=foreign_keys(0)"
 	}
 	return dsn
+}
+
+// mentionsForeignKeys reports whether dbPath may set the foreign_keys pragma.
+// The driver decodes the query with url.ParseQuery before it runs each
+// `_pragma`, so a percent-encoded name such as `_pragma=foreign%5Fkeys(1)`
+// or `%5Fpragma=foreign_keys(1)` turns foreign keys on too. Both the raw
+// text and the decoded `_pragma` values are checked.
+func mentionsForeignKeys(dbPath string) bool {
+	if strings.Contains(strings.ToLower(dbPath), "foreign_keys") {
+		return true
+	}
+	i := strings.Index(dbPath, "?")
+	if i < 0 {
+		return false
+	}
+	// A bad escape makes url.ParseQuery return an error; the driver parses
+	// the same query and refuses to open, so the pairs it skipped never run.
+	q, _ := url.ParseQuery(dbPath[i+1:])
+	for _, v := range q["_pragma"] {
+		if strings.Contains(strings.ToLower(v), "foreign_keys") {
+			return true
+		}
+	}
+	return false
 }
 
 // PathFromURL returns the database file path in a DATABASE_URL: it strips a
