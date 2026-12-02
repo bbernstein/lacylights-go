@@ -623,3 +623,22 @@ func TestRunSchemaMigrations_ForeignKeyIndexFailure_LogsAndContinues(t *testing.
 	require.NoError(t, runSchemaMigrations(db))
 	assert.Contains(t, logs.String(), "Warning: foreign-key child index creation failed")
 }
+
+func TestRunSchemaMigrations_ForeignKeyIndexFailure_StillCreatesTheOthers(t *testing.T) {
+	cfg, _ := startupConfig(t)
+	db := openFKOffSetupDB(t, cfg)
+	// fixture_group_members.fixture_id fails (its generated name leads with
+	// another column); cues.cue_list_id comes after it in
+	// CanonicalForeignKeys and must still get its index.
+	execStatements(t, db,
+		"DROP INDEX IF EXISTS idx_fixture_group_members_fixture_id",
+		"CREATE INDEX idx_fixture_group_members_fixture_id ON fixture_group_members(group_id, fixture_id)",
+		"DROP INDEX IF EXISTS idx_cues_cue_list_id",
+	)
+
+	logs := captureStartupLog(t)
+	require.NoError(t, runSchemaMigrations(db))
+	assert.Contains(t, logs.String(), "Warning: foreign-key child index creation failed")
+	assert.Contains(t, logs.String(), "Created 1 foreign-key child index(es): idx_cues_cue_list_id")
+	assert.True(t, leadingIndexColumn(t, db, "cues", "cue_list_id"))
+}

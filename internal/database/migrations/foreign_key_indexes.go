@@ -1,6 +1,7 @@
 package migrations
 
 import (
+	"errors"
 	"fmt"
 
 	"gorm.io/gorm"
@@ -23,6 +24,11 @@ import (
 // not add a second one. Tables and columns that do not exist are skipped.
 // Creating an index changes no rows and does not depend on PRAGMA
 // foreign_keys.
+//
+// A failure on one table or column does not stop the others: the function
+// goes on with the next canonical foreign key and returns every error,
+// joined, together with the indexes it did create. Only a failure to list
+// the tables stops it before it starts.
 func EnsureForeignKeyIndexes(db *gorm.DB) ([]string, error) {
 	tables, err := userTables(db)
 	if err != nil {
@@ -36,6 +42,7 @@ func EnsureForeignKeyIndexes(db *gorm.DB) ([]string, error) {
 	columnsOf := map[string]map[string]bool{}
 	leadingOf := map[string]map[string]bool{}
 	created := []string{}
+	var errs []error
 	for _, fk := range CanonicalForeignKeys {
 		if !exists[fk.Table] {
 			continue
@@ -44,7 +51,11 @@ func EnsureForeignKeyIndexes(db *gorm.DB) ([]string, error) {
 		if !ok {
 			list, err := tableColumns(db, fk.Table)
 			if err != nil {
-				return created, err
+				// Record the table as unreadable (empty column set) so its
+				// other foreign keys are skipped without repeating the error.
+				columnsOf[fk.Table] = map[string]bool{}
+				errs = append(errs, err)
+				continue
 			}
 			cols = make(map[string]bool, len(list))
 			for _, c := range list {
@@ -59,7 +70,10 @@ func EnsureForeignKeyIndexes(db *gorm.DB) ([]string, error) {
 		if !ok {
 			leading, err = leadingIndexColumns(db, fk.Table)
 			if err != nil {
-				return created, err
+				// Same as above: skip this table's other foreign keys.
+				columnsOf[fk.Table] = map[string]bool{}
+				errs = append(errs, err)
+				continue
 			}
 			leadingOf[fk.Table] = leading
 		}
@@ -69,21 +83,25 @@ func EnsureForeignKeyIndexes(db *gorm.DB) ([]string, error) {
 		name := "idx_" + fk.Table + "_" + fk.Column
 		if err := db.Exec(fmt.Sprintf("CREATE INDEX %s ON %s(%s)",
 			quoteIdent(name), quoteIdent(fk.Table), quoteIdent(fk.Column))).Error; err != nil {
-			return created, fmt.Errorf("create index %s: %w", name, err)
+			errs = append(errs, fmt.Errorf("create index %s: %w", name, err))
+			continue
 		}
 		leading[fk.Column] = true
 		created = append(created, name)
 	}
-	return created, nil
+	return created, errors.Join(errs...)
 }
 
 // leadingIndexColumns returns the columns that are the first column of some
-// index on table, including the automatic indexes of PRIMARY KEY and UNIQUE
-// constraints.
+// full index on table, including the automatic indexes of PRIMARY KEY and
+// UNIQUE constraints. A partial index (WHERE ...) is not counted, because it
+// cannot serve the lookup of every child row. An index that starts with an
+// expression has no column name there and is not counted either.
 func leadingIndexColumns(db *gorm.DB, table string) (map[string]bool, error) {
 	var cols []string
 	if err := db.Raw(
-		"SELECT ii.name FROM pragma_index_list(?) AS il JOIN pragma_index_info(il.name) AS ii WHERE ii.seqno = 0",
+		"SELECT ii.name FROM pragma_index_list(?) AS il JOIN pragma_index_info(il.name) AS ii "+
+			"WHERE ii.seqno = 0 AND il.partial = 0 AND ii.name IS NOT NULL",
 		table,
 	).Scan(&cols).Error; err != nil {
 		return nil, fmt.Errorf("read indexes of %s: %w", table, err)

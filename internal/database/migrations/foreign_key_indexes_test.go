@@ -145,3 +145,42 @@ func TestEnsureForeignKeyIndexes_GormNameStopsAutoMigrateDuplicate(t *testing.T)
 	}
 	assert.Equal(t, []string{"idx_channel_definitions_definition_id"}, onColumn)
 }
+
+func TestEnsureForeignKeyIndexes_FailureDoesNotStopOtherIndexes(t *testing.T) {
+	db := openTestDB(t)
+	execAll(t, db,
+		// The generated name for looks.project_id is taken by an index on
+		// another column. Every other missing index must still be created,
+		// whatever its place in CanonicalForeignKeys.
+		`CREATE TABLE "looks" ("id" TEXT NOT NULL PRIMARY KEY, "project_id" TEXT NOT NULL, "name" TEXT)`,
+		`CREATE INDEX "idx_looks_project_id" ON "looks"("name")`,
+		`CREATE TABLE "channel_definitions" ("id" TEXT NOT NULL PRIMARY KEY, "definition_id" TEXT NOT NULL)`,
+		`CREATE TABLE "cues" ("id" TEXT NOT NULL PRIMARY KEY, "cue_list_id" TEXT NOT NULL)`,
+	)
+
+	created, err := EnsureForeignKeyIndexes(db)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "create index idx_looks_project_id")
+	assert.ElementsMatch(t, []string{
+		"idx_channel_definitions_definition_id",
+		"idx_cues_cue_list_id",
+	}, created)
+	assert.Equal(t, "definition_id", leadingIndexes(t, db, "channel_definitions")["idx_channel_definitions_definition_id"])
+	assert.Equal(t, "cue_list_id", leadingIndexes(t, db, "cues")["idx_cues_cue_list_id"])
+}
+
+func TestEnsureForeignKeyIndexes_PartialAndExpressionIndexesDoNotCount(t *testing.T) {
+	db := openTestDB(t)
+	execAll(t, db,
+		`CREATE TABLE "channel_definitions" ("id" TEXT NOT NULL PRIMARY KEY, "definition_id" TEXT NOT NULL, "name" TEXT)`,
+		// A partial index cannot serve the lookup of every child row.
+		`CREATE INDEX "partial_def" ON "channel_definitions"("definition_id") WHERE "name" IS NOT NULL`,
+		// An index that starts with an expression has no column name.
+		`CREATE INDEX "expr_name" ON "channel_definitions"(lower("name"))`,
+	)
+
+	created, err := EnsureForeignKeyIndexes(db)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"idx_channel_definitions_definition_id"}, created)
+	assert.Equal(t, "definition_id", leadingIndexes(t, db, "channel_definitions")["idx_channel_definitions_definition_id"])
+}

@@ -37,8 +37,12 @@ type oflLoaderFactory func(db *gorm.DB) oflFirstRunLoader
 //     ForeignKeys on. An in-memory database keeps its FK-off connection,
 //     because closing it would destroy it.
 //
-// Every AutoMigrate / table rebuild / DROP TABLE belongs in
-// runSchemaMigrations: it runs before the FK-on reconnect.
+// Every AutoMigrate / table rebuild / DROP TABLE must run on the FK-off
+// connection, before the FK-on reconnect (with foreign keys on, DROP TABLE
+// would fire ON DELETE CASCADE). There are two such places:
+// runSchemaMigrations (AutoMigrate and schema migrations) and
+// migrations.NormalizeForeignKeys inside EnforceForeignKeys (the 12-step
+// foreign-key rebuild). Both refuse to run with foreign keys on.
 //
 // The foreign-key step itself never fails startup. A backup failure, an SQL
 // error, unresolved violations, an in-memory database or a failed FK-on
@@ -312,10 +316,13 @@ func runSchemaMigrations(db *gorm.DB) error {
 	// lookup does not scan the child table (Prisma-era tables lack some).
 	// Runs last, once every table and column above exists. Indexes only
 	// affect speed, so a failure is logged and startup continues.
-	if created, err := migrations.EnsureForeignKeyIndexes(db); err != nil {
-		log.Printf("Warning: foreign-key child index creation failed: %v", err)
-	} else if len(created) > 0 {
+	// It goes on past a failed index, so it can create some and fail others.
+	created, err := migrations.EnsureForeignKeyIndexes(db)
+	if len(created) > 0 {
 		log.Printf("Created %d foreign-key child index(es): %s", len(created), strings.Join(created, ", "))
+	}
+	if err != nil {
+		log.Printf("Warning: foreign-key child index creation failed: %v", err)
 	}
 
 	return nil
