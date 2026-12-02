@@ -145,6 +145,7 @@ func TestAuthenticateConnectionParams_LoadsUserGroups(t *testing.T) {
 	svc, db := createTestAuthServiceWithDeviceAuth(t, true, true)
 	mw := NewAuthMiddlewareWithDB(svc, db)
 	token := wsTestToken(t, svc, db, "grp-sess", "grp-user", "grp@example.com", "USER")
+	ensureTestGroups(t, db, "group-ws") // parent row (foreign keys are enforced)
 	if err := db.Create(&models.UserGroupMember{ID: "ugm-ws", UserID: "grp-user", GroupID: "group-ws", Role: "MEMBER"}).Error; err != nil {
 		t.Fatalf("failed to create membership: %v", err)
 	}
@@ -159,6 +160,9 @@ func TestAuthenticateConnectionParams_DeviceFingerprint(t *testing.T) {
 	svc, db := createTestAuthServiceWithDeviceAuth(t, true, true)
 	mw := NewAuthMiddlewareWithDB(svc, db)
 	defaultUser := "dev-default-user"
+	// Parent rows for the device and its membership (foreign keys are enforced).
+	ensureTestUser(t, db, defaultUser)
+	ensureTestGroups(t, db, "group-dev")
 	device := &models.Device{
 		ID: "ws-dev", Fingerprint: "ws-fp", Name: "WS Device",
 		Status: models.DeviceStatusApproved, Permissions: models.DevicePermissionsOperator,
@@ -272,6 +276,7 @@ func TestAuthenticateConnectionParams_LayersOnUpgradeContext(t *testing.T) {
 
 	t.Run("payload device without a default user clears the upgrade device's user", func(t *testing.T) {
 		upgradeUser := "upgrade-default-user"
+		ensureTestUser(t, db, upgradeUser) // parent row (foreign keys are enforced)
 		upgradeDevice := &models.Device{
 			ID: "upgrade-dev", Fingerprint: "upgrade-fp", Name: "Upgrade Device",
 			Status: models.DeviceStatusApproved, Permissions: models.DevicePermissionsAdmin,

@@ -67,162 +67,22 @@ func main() {
 	// Print startup banner
 	printBanner(cfg)
 
-	// Connect to database
-	db, err := database.Connect(database.Config{
-		URL:         cfg.DatabaseURL,
-		MaxIdleConn: 5,
-		MaxOpenConn: 10,
-		Debug:       cfg.IsDevelopment(),
-	})
+	// Connect, migrate and repair the database with foreign keys off, then
+	// reconnect with foreign-key enforcement on (see prepareDatabase).
+	var newOFLLoader oflLoaderFactory
+	if cfg.OFLImportEnabled {
+		newOFLLoader = func(db *gorm.DB) oflFirstRunLoader {
+			return ofl.NewLoader(db, repositories.NewFixtureRepository(db), cfg.OFLCachePath)
+		}
+	}
+	db, err := prepareDatabase(cfg, newOFLLoader)
 	if err != nil {
-		log.Fatalf("Failed to connect to database: %v", err)
+		log.Fatalf("%v", err)
 	}
 	defer func() { _ = database.Close() }()
 
-	// Auto-migrate database schema
-	log.Println("Running database migrations...")
-
-	// Tables without FOREIGN KEY constraints in the database can be migrated normally
-	if err := db.AutoMigrate(
-		&models.User{},
-		&models.Project{},
-		&models.ProjectUser{},
-		&models.PreviewSession{},
-		&models.Setting{},
-		&models.OFLImportMeta{},
-		&models.Operation{},
-		&models.OperationPointer{},
-		// Auth tables without FK constraints
-		&models.UserGroup{},
-		&models.AuthSetting{},
-	); err != nil {
-		log.Fatalf("Failed to migrate database: %v", err)
-	}
-
-	// GORM SQLite migrator bug workaround:
-	// When a table has FOREIGN KEY constraints in its schema, the migrator incorrectly
-	// parses "FOREIGN" as a column name, causing migration failures.
-	// For tables with FK constraints, we skip AutoMigrate if the table already exists
-	// with the required columns.
-	//
-	// IMPORTANT: when adding a new column to any model below, also add that
-	// column name to the table's keyColumns. Otherwise legacy databases that
-	// already have the table (with the old schema) will skip AutoMigrate and
-	// the new column will never be added — causing later migration steps that
-	// reference the column to fail at startup.
-	tablesWithFK := []struct {
-		table      string
-		model      interface{}
-		keyColumns []string // columns that must exist for schema to be considered complete
-	}{
-		{"fixture_definitions", &models.FixtureDefinition{}, []string{"id", "ref_id", "source", "source_id", "source_version", "source_hash", "source_payload"}},
-		{"channel_definitions", &models.ChannelDefinition{}, []string{"id", "definition_id"}},
-		{"fixture_modes", &models.FixtureMode{}, []string{"id", "definition_id"}},
-		{"mode_channels", &models.ModeChannel{}, []string{"id", "mode_id", "channel_id"}},
-		{"fixture_instances", &models.FixtureInstance{}, []string{"id", "project_id", "ref_id"}},
-		{"instance_channels", &models.InstanceChannel{}, []string{"id", "fixture_id"}},
-		{"fixture_groups", &models.FixtureGroup{}, []string{"id", "project_id", "ref_id"}},
-		{"fixture_group_members", &models.FixtureGroupMember{}, []string{"group_id", "fixture_id"}},
-		{"looks", &models.Look{}, []string{"id", "project_id", "ref_id"}},
-		{"cue_lists", &models.CueList{}, []string{"id", "project_id"}},
-		{"cues", &models.Cue{}, []string{"id", "look_id", "cue_list_id"}},
-		{"look_boards", &models.LookBoard{}, []string{"id", "project_id", "ref_id"}},
-		{"look_board_buttons", &models.LookBoardButton{}, []string{"id", "look_board_id", "look_id"}},
-		{"fixture_values", &models.FixtureValue{}, []string{"id", "look_id", "fixture_id"}},
-		{"effects", &models.Effect{}, []string{"id", "project_id"}},
-		{"effect_fixtures", &models.EffectFixture{}, []string{"id", "effect_id", "fixture_id"}},
-		{"effect_channels", &models.EffectChannel{}, []string{"id", "effect_fixture_id"}},
-		{"cue_effects", &models.CueEffect{}, []string{"id", "cue_id", "effect_id"}},
-		// Auth tables with FK constraints
-		{"user_credentials", &models.UserCredential{}, []string{"id", "user_id"}},
-		{"user_oauth", &models.UserOAuth{}, []string{"id", "user_id", "provider"}},
-		{"devices", &models.Device{}, []string{"id", "fingerprint"}},
-		{"sessions", &models.Session{}, []string{"id", "user_id", "token_hash"}},
-		{"verification_tokens", &models.VerificationToken{}, []string{"id", "token_hash"}},
-		{"user_group_members", &models.UserGroupMember{}, []string{"id", "user_id", "group_id", "role"}},
-		{"device_group_members", &models.DeviceGroupMember{}, []string{"id", "device_id", "group_id"}},
-		{"group_invitations", &models.GroupInvitation{}, []string{"id", "group_id", "email", "role"}},
-	}
-
-	for _, t := range tablesWithFK {
-		needsMigration := false
-		if !db.Migrator().HasTable(t.table) {
-			needsMigration = true
-		} else {
-			// Check if all key columns exist
-			for _, col := range t.keyColumns {
-				if !db.Migrator().HasColumn(t.table, col) {
-					needsMigration = true
-					break
-				}
-			}
-		}
-
-		if needsMigration {
-			if err := db.AutoMigrate(t.model); err != nil {
-				log.Fatalf("Failed to migrate %s: %v", t.table, err)
-			}
-		}
-	}
-
-	log.Println("Database migrations complete")
-
-	// Migrate scene terminology to look terminology FIRST. This legacy
-	// migration inserts rows into looks/look_boards without setting
-	// ref_id (it relies on the column default '') — we must run it
-	// before CreateRefIDIndexes so those rows exist before BackfillRefIDs
-	// populates them, otherwise the unique index would reject them.
-	if err := migrateSceneToLook(db); err != nil {
-		log.Printf("Warning: scene to look migration failed: %v", err)
-	}
-
-	// Migrate old channelValues to sparse Channels format
-	if err := migrateChannelValuesToSparse(db); err != nil {
-		log.Printf("Warning: sparse channel migration failed: %v", err)
-	}
-
-	// Backfill ref_id columns then create unique indexes. Order matters:
-	// backfill must populate empty ref_ids (including those just inserted
-	// by migrateSceneToLook above) before the unique index goes up,
-	// otherwise duplicate empty strings would violate the constraint.
-	// Both functions are idempotent.
-	if err := migrations.BackfillRefIDs(db); err != nil {
-		log.Fatalf("Failed to backfill ref_ids: %v", err)
-	}
-	if err := migrations.CreateRefIDIndexes(db); err != nil {
-		log.Fatalf("Failed to create ref_id indexes: %v", err)
-	}
-
-	// Classify fixture definitions created before the source column existed.
-	if err := migrations.BackfillFixtureSources(db); err != nil {
-		log.Fatalf("Failed to backfill fixture sources: %v", err)
-	}
-	// Definitions from the original OFL startup loader carry no OFL hash;
-	// match them against the embedded OFL bundle to restore their source.
-	if _, err := ofl.ReclassifyLegacyImportsFromBundle(context.Background(), db); err != nil {
-		log.Printf("Warning: legacy OFL source backfill failed: %v", err)
-	}
-
-	// Backfill default layout canvas dimensions for existing projects
-	if err := backfillLayoutCanvasDimensions(db); err != nil {
-		log.Printf("Warning: layout canvas backfill failed: %v", err)
-	}
-
-	// Add min_value and max_value columns to effect_channels table
-	if err := migrateEffectChannelMinMax(db); err != nil {
-		log.Printf("Warning: effect channel min/max migration failed: %v", err)
-	}
-
 	// Note: group ownership migration runs after auth setup (EnsureDefaultAdmin)
 	// so the admin user exists when assigning orphaned projects.
-
-	// Load Open Fixture Library if enabled and database is empty, then
-	// repair fixture instances whose definition row is missing.
-	var oflLoader oflFirstRunLoader
-	if cfg.OFLImportEnabled {
-		oflLoader = ofl.NewLoader(db, repositories.NewFixtureRepository(db), cfg.OFLCachePath)
-	}
-	loadOFLThenRepairOrphans(context.Background(), db, oflLoader)
 
 	// Create and initialize DMX service
 	dmxService := dmx.NewService(dmx.Config{
@@ -1176,8 +1036,8 @@ func repairOrphanedGroupMemberships(db *gorm.DB) error {
 // It handles:
 // 1. Backfilling: setting role=MEMBER for existing user_group_members without a role
 // 2. When auth enabled: assigning orphaned projects (group_id IS NULL) to a target group
-//    - By default, assigns to the admin user's personal group
-//    - Override with MIGRATION_TARGET_GROUP_ID env var
+//   - By default, assigns to the admin user's personal group
+//   - Override with MIGRATION_TARGET_GROUP_ID env var
 //
 // Environment variables:
 //   - MIGRATION_TARGET_GROUP_ID: Override the target group for orphaned projects
@@ -1300,4 +1160,3 @@ func assignOrphanedProjects(db *gorm.DB, projects []models.Project, groupID stri
 	}
 	return nil
 }
-

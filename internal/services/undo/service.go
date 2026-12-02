@@ -159,10 +159,10 @@ type CueEffectSnapshot struct {
 type CuePlaybackSnapshot struct {
 	CueListID   string   `json:"cueListId"`
 	ProjectID   string   `json:"projectId"`
-	CueID       *string  `json:"cueId,omitempty"`       // nil if not playing
-	CueNumber   *float64 `json:"cueNumber,omitempty"`   // nil if not playing
-	CueName     *string  `json:"cueName,omitempty"`     // for description purposes
-	FadeInTime  *float64 `json:"fadeInTime,omitempty"`  // the fade time to use when restoring
+	CueID       *string  `json:"cueId,omitempty"`      // nil if not playing
+	CueNumber   *float64 `json:"cueNumber,omitempty"`  // nil if not playing
+	CueName     *string  `json:"cueName,omitempty"`    // for description purposes
+	FadeInTime  *float64 `json:"fadeInTime,omitempty"` // the fade time to use when restoring
 	IsPlaying   bool     `json:"isPlaying"`
 	CueListName string   `json:"cueListName,omitempty"` // for description purposes
 }
@@ -513,22 +513,13 @@ func (s *Service) applyLookSnapshot(ctx context.Context, snapshotJSON string, op
 			return "", fmt.Errorf("failed to recreate look: %w", err)
 		}
 	} else {
-		// Look exists - update it
-		// First delete existing fixture values
-		if err := s.lookRepo.DeleteFixtureValues(ctx, snapshot.Look.ID); err != nil {
-			return "", fmt.Errorf("failed to delete existing fixture values: %w", err)
-		}
-
-		// Update the look
-		if err := s.lookRepo.Update(ctx, snapshot.Look); err != nil {
-			return "", fmt.Errorf("failed to update look: %w", err)
-		}
-
-		// Recreate fixture values
-		if len(snapshot.FixtureValues) > 0 {
-			if err := s.lookRepo.CreateFixtureValues(ctx, snapshot.FixtureValues); err != nil {
-				return "", fmt.Errorf("failed to recreate fixture values: %w", err)
-			}
+		// Look exists - update it and replace its fixture values in one
+		// transaction. If a value is rejected (for example by the
+		// fixture_values.fixture_id foreign key, because the fixture was
+		// deleted since the snapshot), nothing changes and the error is
+		// returned, so the look is never left empty or partial.
+		if err := s.lookRepo.ReplaceFixtureValues(ctx, snapshot.Look.ID, snapshot.Look, snapshot.FixtureValues); err != nil {
+			return "", fmt.Errorf("failed to restore look and fixture values: %w", err)
 		}
 	}
 
@@ -824,26 +815,13 @@ func (s *Service) applyLookBoardSnapshot(ctx context.Context, snapshotJSON strin
 		return "", fmt.Errorf("failed to check existing look board: %w", err)
 	}
 
-	if existingBoard == nil {
-		// Look board was deleted - recreate it
-		if err := s.lookBoardRepo.Create(ctx, snapshot.LookBoard); err != nil {
-			return "", fmt.Errorf("failed to recreate look board: %w", err)
-		}
-	} else {
-		// Look board exists - update it
-		if err := s.lookBoardRepo.Update(ctx, snapshot.LookBoard); err != nil {
-			return "", fmt.Errorf("failed to update look board: %w", err)
-		}
-	}
-
-	// Delete existing buttons and recreate from snapshot
-	if err := s.lookBoardRepo.DeleteButtons(ctx, snapshot.LookBoard.ID); err != nil {
-		return "", fmt.Errorf("failed to delete existing buttons: %w", err)
-	}
-	for i := range snapshot.Buttons {
-		if err := s.lookBoardRepo.CreateButton(ctx, &snapshot.Buttons[i]); err != nil {
-			return "", fmt.Errorf("failed to recreate look board button: %w", err)
-		}
+	// Recreate the board if it was deleted, or update it, and replace its
+	// buttons from the snapshot, all in one transaction. If a button is
+	// rejected (for example by the look_board_buttons.look_id foreign key,
+	// because its look was deleted since the snapshot), nothing changes and
+	// the error is returned, so the board never loses its current buttons.
+	if err := s.lookBoardRepo.RestoreWithButtons(ctx, snapshot.LookBoard, existingBoard == nil, snapshot.Buttons); err != nil {
+		return "", fmt.Errorf("failed to restore look board and buttons: %w", err)
 	}
 
 	return snapshot.LookBoard.ID, nil
@@ -882,61 +860,14 @@ func (s *Service) applyEffectSnapshot(ctx context.Context, snapshotJSON string, 
 		return "", fmt.Errorf("failed to check existing effect: %w", err)
 	}
 
-	if existingEffect == nil {
-		// Effect was deleted - recreate it
-		if err := s.effectRepo.Create(ctx, snapshot.Effect); err != nil {
-			return "", fmt.Errorf("failed to recreate effect: %w", err)
-		}
-	} else {
-		// Effect exists - update it
-		if err := s.effectRepo.Update(ctx, snapshot.Effect); err != nil {
-			return "", fmt.Errorf("failed to update effect: %w", err)
-		}
-	}
-
-	// Delete existing fixtures/channels and recreate from snapshot
-	if err := s.effectRepo.DeleteEffectFixtures(ctx, snapshot.Effect.ID); err != nil {
-		return "", fmt.Errorf("failed to delete existing effect fixtures: %w", err)
-	}
-
-	// Create a map to track effect fixture IDs for channel recreation
-	oldToNewFixtureID := make(map[string]string)
-
-	// Recreate effect fixtures
-	for i := range snapshot.EffectFixtures {
-		ef := &snapshot.EffectFixtures[i]
-		oldID := ef.ID
-		ef.ID = "" // Let the repo generate a new ID
-		ef.EffectID = snapshot.Effect.ID
-		if err := s.effectRepo.AddFixtureToEffect(ctx, ef.EffectID, ef.FixtureID, ef.PhaseOffset, ef.AmplitudeScale); err != nil {
-			return "", fmt.Errorf("failed to recreate effect fixture: %w", err)
-		}
-		// Get the newly created effect fixture to get its ID
-		newEF, err := s.effectRepo.GetEffectFixture(ctx, ef.EffectID, ef.FixtureID)
-		if err != nil || newEF == nil {
-			return "", fmt.Errorf("failed to get recreated effect fixture: %w", err)
-		}
-		// Update with additional properties if they exist
-		if ef.EffectOrder != nil {
-			newEF.EffectOrder = ef.EffectOrder
-			if err := s.effectRepo.UpdateEffectFixture(ctx, newEF); err != nil {
-				return "", fmt.Errorf("failed to update effect fixture order: %w", err)
-			}
-		}
-		oldToNewFixtureID[oldID] = newEF.ID
-	}
-
-	// Recreate effect channels using the new fixture IDs
-	for i := range snapshot.EffectChannels {
-		ec := &snapshot.EffectChannels[i]
-		newFixtureID, ok := oldToNewFixtureID[ec.EffectFixtureID]
-		if !ok {
-			// Channel references a fixture not in the snapshot - skip it
-			continue
-		}
-		if err := s.effectRepo.AddChannelToEffectFixtureWithScales(ctx, newFixtureID, ec.ChannelOffset, ec.ChannelType, ec.AmplitudeScale, ec.FrequencyScale); err != nil {
-			return "", fmt.Errorf("failed to recreate effect channel: %w", err)
-		}
+	// Recreate the effect if it was deleted, or update it, and replace its
+	// effect fixtures and channels from the snapshot, all in one transaction.
+	// If a row is rejected (for example by the effect_fixtures.fixture_id
+	// foreign key, because the fixture was deleted since the snapshot),
+	// nothing changes and the error is returned, so the effect never loses
+	// its current fixtures.
+	if err := s.effectRepo.RestoreWithFixtures(ctx, snapshot.Effect, existingEffect == nil, snapshot.EffectFixtures, snapshot.EffectChannels); err != nil {
+		return "", fmt.Errorf("failed to restore effect and its fixtures: %w", err)
 	}
 
 	return snapshot.Effect.ID, nil

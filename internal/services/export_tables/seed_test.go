@@ -42,7 +42,19 @@ func ptr[T any](v T) *T { return &v }
 // scope-mismatch tests.
 func newSeededService(t *testing.T) *seed {
 	t.Helper()
-	db, cleanup := testutil.SetupTestDB(t)
+	return newSeededServiceWith(t, testutil.SetupTestDB)
+}
+
+// newSeededServiceNoFK is newSeededService without foreign-key enforcement,
+// for tests that deliberately model legacy orphans.
+func newSeededServiceNoFK(t *testing.T) *seed {
+	t.Helper()
+	return newSeededServiceWith(t, testutil.SetupTestDBNoFK)
+}
+
+func newSeededServiceWith(t *testing.T, setup func(*testing.T) (*testutil.TestDB, func())) *seed {
+	t.Helper()
+	db, cleanup := setup(t)
 	t.Cleanup(cleanup)
 	if err := db.DB.AutoMigrate(&models.FixtureGroup{}, &models.FixtureGroupMember{}); err != nil {
 		t.Fatalf("migrate groups: %v", err)

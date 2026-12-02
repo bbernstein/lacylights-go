@@ -18,11 +18,24 @@ type testDB struct {
 	DB *gorm.DB
 }
 
-// setupTestDB creates an in-memory SQLite database for testing repositories.
+// setupTestDB creates an in-memory SQLite database for testing repositories,
+// with foreign keys enforced.
 func setupTestDB(t *testing.T) (*testDB, func()) {
 	t.Helper()
+	return setupTestDBWith(t, testsupport.OpenMemoryDBWithFK)
+}
 
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+// setupTestDBNoFK is setupTestDB without foreign-key enforcement, for tests
+// that deliberately model legacy orphans or use placeholder parent IDs.
+func setupTestDBNoFK(t *testing.T) (*testDB, func()) {
+	t.Helper()
+	return setupTestDBWith(t, testsupport.OpenMemoryDB)
+}
+
+func setupTestDBWith(t *testing.T, open func(testing.TB, gorm.Dialector, *gorm.Config) *gorm.DB) (*testDB, func()) {
+	t.Helper()
+
+	db := open(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 
@@ -203,7 +216,7 @@ func TestProjectRepository_CountMethods(t *testing.T) {
 	// Create a fixture definition and fixture
 	fixtureDef := &models.FixtureDefinition{
 		ID:           cuid.New(),
-		RefID: cuid.New(),
+		RefID:        cuid.New(),
 		Manufacturer: "Test",
 		Model:        "Test Model",
 		Type:         "test",
@@ -212,7 +225,7 @@ func TestProjectRepository_CountMethods(t *testing.T) {
 
 	fixture := &models.FixtureInstance{
 		ID:           cuid.New(),
-		RefID: cuid.New(),
+		RefID:        cuid.New(),
 		Name:         "Test Fixture",
 		ProjectID:    project.ID,
 		DefinitionID: fixtureDef.ID,
@@ -241,7 +254,7 @@ func TestProjectRepository_CountMethods(t *testing.T) {
 	// Create a look
 	look := &models.Look{
 		ID:        cuid.New(),
-		RefID: cuid.New(),
+		RefID:     cuid.New(),
 		Name:      "Test Look",
 		ProjectID: project.ID,
 	}
@@ -754,7 +767,7 @@ func TestLookRepository_FixtureValueOperations(t *testing.T) {
 	// Create fixture definition and fixture
 	fixtureDef := &models.FixtureDefinition{
 		ID:           cuid.New(),
-		RefID: cuid.New(),
+		RefID:        cuid.New(),
 		Manufacturer: "Test",
 		Model:        "Test Model",
 		Type:         "test",
@@ -762,7 +775,7 @@ func TestLookRepository_FixtureValueOperations(t *testing.T) {
 	testDB.DB.Create(fixtureDef)
 	fixture := &models.FixtureInstance{
 		ID:           cuid.New(),
-		RefID: cuid.New(),
+		RefID:        cuid.New(),
 		Name:         "Test Fixture",
 		ProjectID:    project.ID,
 		DefinitionID: fixtureDef.ID,
@@ -854,7 +867,7 @@ func TestLookRepository_CreateWithFixtureValues(t *testing.T) {
 	testDB.DB.Create(fixtureDef)
 	fixture := &models.FixtureInstance{
 		ID:           cuid.New(),
-		RefID: cuid.New(),
+		RefID:        cuid.New(),
 		Name:         "F1",
 		ProjectID:    project.ID,
 		DefinitionID: fixtureDef.ID,
@@ -905,7 +918,7 @@ func TestLookRepository_CreateFixtureValues(t *testing.T) {
 	for i := range fixtures {
 		fixtures[i] = &models.FixtureInstance{
 			ID:           cuid.New(),
-			RefID: cuid.New(),
+			RefID:        cuid.New(),
 			Name:         "F" + string(rune('1'+i)),
 			ProjectID:    project.ID,
 			DefinitionID: fixtureDef.ID,
@@ -1425,7 +1438,7 @@ func TestFixtureRepository_CRUD(t *testing.T) {
 	testDB.DB.Create(project)
 	fixtureDef := &models.FixtureDefinition{
 		ID:           cuid.New(),
-		RefID: cuid.New(),
+		RefID:        cuid.New(),
 		Manufacturer: "Test",
 		Model:        "Test Model",
 		Type:         "test",
@@ -1613,7 +1626,7 @@ func TestFixtureRepository_ChannelOperations(t *testing.T) {
 	// Create definition
 	def := &models.FixtureDefinition{
 		ID:           cuid.New(),
-		RefID: cuid.New(),
+		RefID:        cuid.New(),
 		Manufacturer: "Test",
 		Model:        "M",
 		Type:         "t",
@@ -1714,7 +1727,7 @@ func TestFixtureRepository_InstanceChannelOperations(t *testing.T) {
 	testDB.DB.Create(def)
 	fixture := &models.FixtureInstance{
 		ID:           cuid.New(),
-		RefID: cuid.New(),
+		RefID:        cuid.New(),
 		Name:         "F",
 		ProjectID:    project.ID,
 		DefinitionID: def.ID,
@@ -2049,7 +2062,7 @@ func TestFixtureRepository_CountInstancesByDefinitionID(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		fixture := &models.FixtureInstance{
 			ID:           cuid.New(),
-			RefID: cuid.New(),
+			RefID:        cuid.New(),
 			Name:         "F",
 			ProjectID:    project.ID,
 			DefinitionID: def.ID,
@@ -2176,6 +2189,12 @@ func TestFixtureRepository_CreateModeChannels_ManyRows(t *testing.T) {
 	testDB, cleanup := setupTestDB(t)
 	defer cleanup()
 	repo := NewFixtureRepository(testDB.DB)
+	// Parent rows for the mode channels (foreign keys are enforced).
+	mustCreate(t, testDB.DB,
+		&models.FixtureDefinition{ID: "def-big", RefID: "def-big", Manufacturer: "Generic", Model: "Big", Type: "DIMMER"},
+		&models.FixtureMode{ID: "mode-big", DefinitionID: "def-big", Name: "Big"},
+		&models.ChannelDefinition{ID: "ch", DefinitionID: "def-big", Name: "Ch", Type: "INTENSITY"},
+	)
 
 	const n = 9000
 	mcs := make([]models.ModeChannel, n)
@@ -2344,7 +2363,7 @@ func TestFixtureRepository_CountDefinitions(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		def := &models.FixtureDefinition{
 			ID:           cuid.New(),
-			RefID: cuid.New(),
+			RefID:        cuid.New(),
 			Manufacturer: "Test",
 			Model:        "Model" + string(rune('A'+i)),
 			Type:         "led",
@@ -2542,8 +2561,8 @@ func TestLookBoardRepository_ButtonOperations(t *testing.T) {
 	button := &models.LookBoardButton{
 		LookBoardID: board.ID,
 		LookID:      look.ID,
-		LayoutX:      100,
-		LayoutY:      200,
+		LayoutX:     100,
+		LayoutY:     200,
 	}
 	err = repo.CreateButton(ctx, button)
 	if err != nil {
@@ -2594,11 +2613,11 @@ func TestLookBoardRepository_CreateButton_WithID(t *testing.T) {
 
 	customID := cuid.New()
 	button := &models.LookBoardButton{
-		ID:           customID,
+		ID:          customID,
 		LookBoardID: board.ID,
 		LookID:      look.ID,
-		LayoutX:      50,
-		LayoutY:      50,
+		LayoutX:     50,
+		LayoutY:     50,
 	}
 	err := repo.CreateButton(ctx, button)
 	if err != nil {
@@ -3077,7 +3096,7 @@ func TestLookRepository_DeleteFixtureValuesByFixtureID(t *testing.T) {
 	// Create fixture definition and fixture
 	fixtureDef := &models.FixtureDefinition{
 		ID:           cuid.New(),
-		RefID: cuid.New(),
+		RefID:        cuid.New(),
 		Manufacturer: "Test",
 		Model:        "CascadeTest",
 		Type:         "test",
@@ -3086,7 +3105,7 @@ func TestLookRepository_DeleteFixtureValuesByFixtureID(t *testing.T) {
 
 	fixtureToDelete := &models.FixtureInstance{
 		ID:           cuid.New(),
-		RefID: cuid.New(),
+		RefID:        cuid.New(),
 		Name:         "Fixture To Delete",
 		ProjectID:    project.ID,
 		DefinitionID: fixtureDef.ID,
@@ -3098,7 +3117,7 @@ func TestLookRepository_DeleteFixtureValuesByFixtureID(t *testing.T) {
 	// Create another fixture that should NOT be affected
 	otherFixture := &models.FixtureInstance{
 		ID:           cuid.New(),
-		RefID: cuid.New(),
+		RefID:        cuid.New(),
 		Name:         "Other Fixture",
 		ProjectID:    project.ID,
 		DefinitionID: fixtureDef.ID,

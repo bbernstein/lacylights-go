@@ -95,7 +95,7 @@ func TestExportedProject_ToJSON(t *testing.T) {
 						OriginalID:  "cue-1",
 						Name:        "Cue 1",
 						CueNumber:   1.0,
-						LookRefID:  "look-1",
+						LookRefID:   "look-1",
 						FadeInTime:  2.0,
 						FadeOutTime: 1.0,
 					},
@@ -378,7 +378,7 @@ func TestRoundTrip_ToJSON_ParseExportedProject(t *testing.T) {
 						OriginalID:  "cue-1",
 						Name:        "Test Cue",
 						CueNumber:   1.5,
-						LookRefID:  "look-1",
+						LookRefID:   "look-1",
 						FadeInTime:  2.5,
 						FadeOutTime: 1.25,
 						FollowTime:  &followTime,
@@ -459,7 +459,7 @@ func TestExportStats(t *testing.T) {
 	stats := ExportStats{
 		FixtureDefinitionsCount: 5,
 		FixtureInstancesCount:   10,
-		LooksCount:             8,
+		LooksCount:              8,
 		CueListsCount:           2,
 		CuesCount:               20,
 	}
@@ -726,7 +726,7 @@ func TestExportedProject_AllFields(t *testing.T) {
 						OriginalID:  "cue-1",
 						Name:        "Cue 1",
 						CueNumber:   1.0,
-						LookRefID:  "look-1",
+						LookRefID:   "look-1",
 						FadeInTime:  2.0,
 						FadeOutTime: 1.0,
 						FollowTime:  &followTime,
@@ -800,7 +800,7 @@ func TestExportStats_AllFields(t *testing.T) {
 	stats := &ExportStats{
 		FixtureDefinitionsCount: 5,
 		FixtureInstancesCount:   10,
-		LooksCount:             3,
+		LooksCount:              3,
 		CueListsCount:           2,
 		CuesCount:               15,
 	}
@@ -998,7 +998,7 @@ func TestExportedCueList_AllFields(t *testing.T) {
 				OriginalID:  "cue-1",
 				Name:        "Cue 1",
 				CueNumber:   1.0,
-				LookRefID:  "look-1",
+				LookRefID:   "look-1",
 				FadeInTime:  2.0,
 				FadeOutTime: 1.0,
 				FollowTime:  &followTime,
@@ -1086,7 +1086,7 @@ func TestExportedCue_AllOptionalFields(t *testing.T) {
 	cue := ExportedCue{
 		Name:        "Cue 1",
 		CueNumber:   1.0,
-		LookRefID:  "look-1",
+		LookRefID:   "look-1",
 		FadeInTime:  2.0,
 		FadeOutTime: 1.0,
 	}
@@ -1111,7 +1111,7 @@ func TestExportedCue_WithOptionalFields(t *testing.T) {
 		OriginalID:  "cue-123",
 		Name:        "Cue 1",
 		CueNumber:   1.5,
-		LookRefID:  "look-1",
+		LookRefID:   "look-1",
 		FadeInTime:  2.0,
 		FadeOutTime: 1.0,
 		FollowTime:  &followTime,
@@ -1147,7 +1147,7 @@ func TestExportedProject_EmptyArrays(t *testing.T) {
 		},
 		FixtureDefinitions: []ExportedFixtureDefinition{},
 		FixtureInstances:   []ExportedFixtureInstance{},
-		Looks:             []ExportedLook{},
+		Looks:              []ExportedLook{},
 		CueLists:           []ExportedCueList{},
 	}
 
@@ -1538,7 +1538,7 @@ func TestExportedCueList_WithMultipleCues(t *testing.T) {
 				OriginalID:  "cue-1",
 				Name:        "Blackout",
 				CueNumber:   0,
-				LookRefID:  "scene-blackout",
+				LookRefID:   "scene-blackout",
 				FadeInTime:  0,
 				FadeOutTime: 0,
 			},
@@ -1546,7 +1546,7 @@ func TestExportedCueList_WithMultipleCues(t *testing.T) {
 				OriginalID:  "cue-2",
 				Name:        "Opening",
 				CueNumber:   1,
-				LookRefID:  "scene-opening",
+				LookRefID:   "scene-opening",
 				FadeInTime:  2.0,
 				FadeOutTime: 1.0,
 				FollowTime:  &followTime1,
@@ -1555,7 +1555,7 @@ func TestExportedCueList_WithMultipleCues(t *testing.T) {
 				OriginalID:  "cue-3",
 				Name:        "Transition",
 				CueNumber:   2,
-				LookRefID:  "scene-transition",
+				LookRefID:   "scene-transition",
 				FadeInTime:  1.5,
 				FadeOutTime: 0.5,
 				FollowTime:  &followTime2,
@@ -1744,7 +1744,7 @@ func TestExportedFixtureInstance_WithNilOptionals(t *testing.T) {
 func setupTestDB(t *testing.T) (*gorm.DB, func()) {
 	t.Helper()
 
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 
@@ -2007,9 +2007,9 @@ func TestExportProject_Integration_WithLooks(t *testing.T) {
 
 	lookOrder := 0
 	fv := &models.FixtureValue{
-		LookID:     look.ID,
-		FixtureID:  fixture.ID,
-		Channels:   `[{"offset":0,"value":255},{"offset":1,"value":128}]`,
+		LookID:    look.ID,
+		FixtureID: fixture.ID,
+		Channels:  `[{"offset":0,"value":255},{"offset":1,"value":128}]`,
 		LookOrder: &lookOrder,
 	}
 	_ = lookRepo.CreateFixtureValue(ctx, fv)
@@ -2196,7 +2196,7 @@ func TestExportedLookBoard_AllFields(t *testing.T) {
 		Buttons: []ExportedLookBoardButton{
 			{
 				OriginalID: "btn-1",
-				LookRefID: "look-1",
+				LookRefID:  "look-1",
 				LayoutX:    100,
 				LayoutY:    200,
 			},
@@ -2236,7 +2236,7 @@ func TestExportedLookBoardButton_AllFields(t *testing.T) {
 
 	btn := ExportedLookBoardButton{
 		OriginalID: "btn-1",
-		LookRefID: "look-1",
+		LookRefID:  "look-1",
 		LayoutX:    100,
 		LayoutY:    200,
 		Width:      &width,
@@ -2349,10 +2349,10 @@ func TestExportStats_LookBoardsCount(t *testing.T) {
 	stats := &ExportStats{
 		FixtureDefinitionsCount: 5,
 		FixtureInstancesCount:   10,
-		LooksCount:             8,
+		LooksCount:              8,
 		CueListsCount:           2,
 		CuesCount:               15,
-		LookBoardsCount:        3,
+		LookBoardsCount:         3,
 	}
 
 	if stats.LookBoardsCount != 3 {
@@ -2382,10 +2382,10 @@ func TestExportedProject_WithLookBoards_ToJSON(t *testing.T) {
 				Buttons: []ExportedLookBoardButton{
 					{
 						LookRefID: "look-1",
-						LayoutX:    100,
-						LayoutY:    200,
-						Width:      &width,
-						Height:     &height,
+						LayoutX:   100,
+						LayoutY:   200,
+						Width:     &width,
+						Height:    &height,
 					},
 				},
 			},
@@ -2628,7 +2628,7 @@ func TestExportProject_WithLookBoards_Integration(t *testing.T) {
 	buttons := []models.LookBoardButton{
 		{
 			ID:      cuid.New(),
-			LookID: look.ID,
+			LookID:  look.ID,
 			LayoutX: 100,
 			LayoutY: 200,
 			Width:   &width,

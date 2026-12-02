@@ -9,13 +9,13 @@ import (
 // CachedSession represents a session stored in the in-memory cache.
 // This provides O(1) lookups without database hits for authenticated requests.
 type CachedSession struct {
-	UserID       string
-	Email        string
-	Role         string
-	SessionID    string
-	DeviceID     *string
-	ExpiresAt    time.Time
-	CachedAt     time.Time
+	UserID    string
+	Email     string
+	Role      string
+	SessionID string
+	DeviceID  *string
+	ExpiresAt time.Time
+	CachedAt  time.Time
 }
 
 // Cache provides an in-memory cache for sessions.
@@ -26,6 +26,12 @@ type Cache struct {
 	maxSize  int
 	ttl      time.Duration
 	stopChan chan struct{}
+
+	// invalidatedAt records when DeleteByUserID last ran for each user, so
+	// SetIfNotInvalidatedSince can refuse to cache a session that was read
+	// from the database before that invalidation (go#136). Entries older
+	// than ttl are pruned by cleanup.
+	invalidatedAt map[string]time.Time // userID -> last invalidation
 }
 
 // CacheConfig holds configuration for the session cache.
@@ -47,10 +53,11 @@ func NewCache(cfg CacheConfig) *Cache {
 	}
 
 	c := &Cache{
-		cache:    make(map[string]*CachedSession),
-		maxSize:  maxSize,
-		ttl:      ttl,
-		stopChan: make(chan struct{}),
+		cache:         make(map[string]*CachedSession),
+		maxSize:       maxSize,
+		ttl:           ttl,
+		stopChan:      make(chan struct{}),
+		invalidatedAt: make(map[string]time.Time),
 	}
 
 	// Start background cleanup goroutine
@@ -104,6 +111,34 @@ func (c *Cache) Set(tokenHash string, session *CachedSession) {
 	c.cache[tokenHash] = session
 }
 
+// SetIfNotInvalidatedSince stores a session in the cache unless
+// DeleteByUserID ran for the session's user at or after since. Callers pass
+// the time they started the database read or write that produced s, so a
+// session loaded before its user was logged out or deleted is never put
+// back into the cache. It reports whether the session was cached.
+func (c *Cache) SetIfNotInvalidatedSince(tokenHash string, s *CachedSession, since time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// cleanup forgets invalidations older than ttl, so for an operation that
+	// started more than ttl ago an invalidation after since may already be
+	// gone. Such a fill is refused; the next request reads the database.
+	if time.Since(since) > c.ttl {
+		return false
+	}
+	if at, ok := c.invalidatedAt[s.UserID]; ok && !at.Before(since) {
+		return false
+	}
+
+	if len(c.cache) >= c.maxSize {
+		c.evictOldest()
+	}
+
+	s.CachedAt = time.Now()
+	c.cache[tokenHash] = s
+	return true
+}
+
 // Delete removes a session from the cache.
 func (c *Cache) Delete(tokenHash string) {
 	c.mu.Lock()
@@ -111,10 +146,14 @@ func (c *Cache) Delete(tokenHash string) {
 	delete(c.cache, tokenHash)
 }
 
-// DeleteByUserID removes all sessions for a user from the cache.
+// DeleteByUserID removes all sessions for a user from the cache and records
+// the time, so a concurrent read that started earlier cannot re-cache one
+// of them through SetIfNotInvalidatedSince.
 func (c *Cache) DeleteByUserID(userID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	c.invalidatedAt[userID] = time.Now()
 
 	for tokenHash, session := range c.cache {
 		if session.UserID == userID {
@@ -182,7 +221,8 @@ func (c *Cache) cleanupLoop() {
 	}
 }
 
-// cleanup removes expired entries from the cache.
+// cleanup removes expired entries from the cache and forgets user
+// invalidations older than the cache TTL.
 func (c *Cache) cleanup() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -192,6 +232,11 @@ func (c *Cache) cleanup() {
 		// Remove if cache TTL expired or session expired
 		if time.Since(session.CachedAt) > c.ttl || now.After(session.ExpiresAt) {
 			delete(c.cache, tokenHash)
+		}
+	}
+	for userID, at := range c.invalidatedAt {
+		if time.Since(at) > c.ttl {
+			delete(c.invalidatedAt, userID)
 		}
 	}
 }

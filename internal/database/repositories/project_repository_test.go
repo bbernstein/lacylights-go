@@ -17,6 +17,8 @@ func TestFindAllByGroupIDs(t *testing.T) {
 
 	groupA := cuid.New()
 	groupB := cuid.New()
+	// Parent group rows (foreign keys are enforced).
+	mustCreate(t, tdb.DB, &models.UserGroup{ID: groupA, Name: "Group A"}, &models.UserGroup{ID: groupB, Name: "Group B"})
 
 	// Create projects: one in group A, one in group B, one with no group (legacy)
 	projectA := &models.Project{ID: cuid.New(), Name: "Project A", GroupID: &groupA}
@@ -109,6 +111,8 @@ func TestFindByIDWithGroupCheck(t *testing.T) {
 
 	groupA := cuid.New()
 	groupB := cuid.New()
+	// Parent group rows (foreign keys are enforced).
+	mustCreate(t, tdb.DB, &models.UserGroup{ID: groupA, Name: "Group A"}, &models.UserGroup{ID: groupB, Name: "Group B"})
 
 	projectA := &models.Project{ID: cuid.New(), Name: "Project A", GroupID: &groupA}
 	projectNoGroup := &models.Project{ID: cuid.New(), Name: "Legacy Project"}

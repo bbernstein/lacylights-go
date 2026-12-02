@@ -50,11 +50,11 @@ func TestImportProjectFromEos_E2E(t *testing.T) {
 
 	var resp struct {
 		ImportProjectFromEos struct {
-			ProjectID               string
-			FixtureInstancesCount   int
-			CueListsCount           int
-			CuesCount               int
-			Warnings                []struct {
+			ProjectID             string
+			FixtureInstancesCount int
+			CueListsCount         int
+			CuesCount             int
+			Warnings              []struct {
 				Code     string
 				Severity string
 				Message  string
@@ -254,6 +254,7 @@ func TestExportProjectToEos_RejectsUnauthorizedUser(t *testing.T) {
 	// Project belongs to group G1; user is a member of group G2.
 	groupID := cuid.New()
 	otherGroupID := cuid.New()
+	createParentGroups(t, resolver.db, groupID, otherGroupID) // parent rows (foreign keys are enforced)
 	project := &models.Project{ID: cuid.New(), Name: "Owned by G1", GroupID: &groupID}
 	require.NoError(t, resolver.ProjectRepo.Create(context.Background(), project))
 

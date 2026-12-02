@@ -101,6 +101,10 @@ func TestLookBoardRepository_ReplaceButtons(t *testing.T) {
 	if err := projRepo.Create(ctx, proj); err != nil {
 		t.Fatalf("proj: %v", err)
 	}
+	// Parent rows for the buttons' looks (foreign keys are enforced).
+	for _, id := range []string{"look-a", "look-b", "look-c"} {
+		mustCreate(t, testDB.DB, &models.Look{ID: id, RefID: id, ProjectID: proj.ID, Name: id})
+	}
 	board := &models.LookBoard{ProjectID: proj.ID, Name: "Original"}
 	if err := repo.CreateWithButtons(ctx, board, []models.LookBoardButton{
 		{LookID: "look-a", LayoutX: 0, LayoutY: 0},

@@ -246,6 +246,8 @@ func TestModeIDsByName_DuplicateNamesAreDeterministic(t *testing.T) {
 	testDB, cleanup := setupTestDB(t)
 	defer cleanup()
 	db := testDB.DB
+	// Parent definition row (foreign keys are enforced).
+	mustCreate(t, db, &models.FixtureDefinition{ID: "def-dup", RefID: "def-dup", Manufacturer: "Legacy", Model: "Dup"})
 
 	for _, id := range []string{"mode-b", "mode-a"} {
 		if err := db.Create(&models.FixtureMode{ID: id, Name: "Dup", DefinitionID: "def-dup"}).Error; err != nil {

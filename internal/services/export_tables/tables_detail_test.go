@@ -40,7 +40,7 @@ func TestFixtureTypesTable(t *testing.T) {
 }
 
 func TestFixtureTypesTable_DistinctModesAndMissingDefinition(t *testing.T) {
-	s := newSeededService(t)
+	s := newSeededServiceNoFK(t) // models a legacy fixture whose definition is gone
 	ctx := context.Background()
 	// Same definition, different mode -> separate row; fixture without a
 	// mode -> blank mode; fixture whose definition is gone -> blank source.

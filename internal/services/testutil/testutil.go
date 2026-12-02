@@ -25,13 +25,26 @@ type TestDB struct {
 	CueRepo     *repositories.CueRepository
 }
 
-// SetupTestDB creates an in-memory SQLite database for testing.
+// SetupTestDB creates an in-memory SQLite database for testing, with foreign
+// keys enforced.
 // It returns a TestDB with all repositories initialized and a cleanup function.
 func SetupTestDB(t *testing.T) (*TestDB, func()) {
 	t.Helper()
+	return setupTestDB(t, testsupport.OpenMemoryDBWithFK)
+}
+
+// SetupTestDBNoFK is SetupTestDB without foreign-key enforcement, for tests
+// that deliberately model legacy orphans (rows whose parent is gone).
+func SetupTestDBNoFK(t *testing.T) (*TestDB, func()) {
+	t.Helper()
+	return setupTestDB(t, testsupport.OpenMemoryDB)
+}
+
+func setupTestDB(t *testing.T, open func(testing.TB, gorm.Dialector, *gorm.Config) *gorm.DB) (*TestDB, func()) {
+	t.Helper()
 
 	// Create in-memory SQLite database
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+	db := open(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 

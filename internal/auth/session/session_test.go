@@ -16,7 +16,7 @@ import (
 
 // setupTestDB creates an in-memory SQLite database for testing
 func setupTestDB(t *testing.T) *gorm.DB {
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 
@@ -406,6 +406,8 @@ func TestManager_Create(t *testing.T) {
 
 	ctx := context.Background()
 	deviceID := "device-1"
+	// Parent row for the session's device (foreign keys are enforced).
+	require.NoError(t, db.Create(&models.Device{ID: deviceID, Name: "Device 1", Fingerprint: "fp-device-1"}).Error)
 	ipAddress := "192.168.1.1"
 	userAgent := "TestAgent/1.0"
 
@@ -917,4 +919,212 @@ func TestHashString(t *testing.T) {
 
 	// Hash should be 64 characters (SHA-256 hex encoding)
 	assert.Len(t, hash1, 64)
+}
+
+// =====================
+// Invalidation guard tests (go#136)
+// =====================
+
+func TestCache_SetIfNotInvalidatedSince_SkipsAfterUserInvalidation(t *testing.T) {
+	cache := NewCache(CacheConfig{MaxSize: 10, TTL: time.Hour})
+	defer cache.Stop()
+
+	since := time.Now()
+	cache.DeleteByUserID("u1")
+
+	ok := cache.SetIfNotInvalidatedSince("h", &CachedSession{
+		UserID:    "u1",
+		SessionID: "s1",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}, since)
+	assert.False(t, ok)
+
+	_, hit := cache.Get("h")
+	assert.False(t, hit)
+}
+
+func TestCache_SetIfNotInvalidatedSince_SetsWhenInvalidationBeforeStart(t *testing.T) {
+	cache := NewCache(CacheConfig{MaxSize: 10, TTL: time.Hour})
+	defer cache.Stop()
+
+	cache.DeleteByUserID("u1")
+	// One nanosecond later than now, so a clock whose two back-to-back
+	// readings tie (coarse ticks) still puts the start after the
+	// invalidation. A tie itself is refused, which is the safe side.
+	since := time.Now().Add(time.Nanosecond)
+
+	ok := cache.SetIfNotInvalidatedSince("h", &CachedSession{
+		UserID:    "u1",
+		SessionID: "s1",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}, since)
+	assert.True(t, ok)
+
+	cached, hit := cache.Get("h")
+	require.True(t, hit)
+	assert.Equal(t, "u1", cached.UserID)
+}
+
+func TestCache_SetIfNotInvalidatedSince_OtherUserUnaffected(t *testing.T) {
+	cache := NewCache(CacheConfig{MaxSize: 10, TTL: time.Hour})
+	defer cache.Stop()
+
+	since := time.Now()
+	cache.DeleteByUserID("u1")
+
+	ok := cache.SetIfNotInvalidatedSince("h2", &CachedSession{
+		UserID:    "u2",
+		SessionID: "s2",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}, since)
+	assert.True(t, ok)
+
+	cached, hit := cache.Get("h2")
+	require.True(t, hit)
+	assert.Equal(t, "u2", cached.UserID)
+}
+
+func TestCache_Cleanup_PrunesOldInvalidations(t *testing.T) {
+	cache := NewCache(CacheConfig{MaxSize: 10, TTL: 10 * time.Millisecond})
+	defer cache.Stop()
+
+	cache.DeleteByUserID("u1")
+	time.Sleep(20 * time.Millisecond)
+	cache.cleanup()
+
+	cache.mu.RLock()
+	defer cache.mu.RUnlock()
+	assert.Empty(t, cache.invalidatedAt)
+}
+
+func TestManager_Create_DoesNotCacheForUserInvalidatedDuringCreate(t *testing.T) {
+	db := setupTestDB(t)
+	const userID = "user-race-create"
+	// Parent row for the session (foreign keys are enforced).
+	createTestUser(t, db, userID, "race-create@example.com", "USER")
+
+	manager := NewManager(db, ManagerConfig{CacheMaxSize: 100, CacheTTL: 5 * time.Minute})
+	defer manager.cache.Stop()
+
+	// Simulate deleteUser/LogoutAll invalidating the user's cached sessions
+	// while the session row is being written.
+	require.NoError(t, db.Callback().Create().After("gorm:create").Register("test:invalidate", func(*gorm.DB) {
+		manager.cache.DeleteByUserID(userID)
+	}))
+
+	info, err := manager.Create(context.Background(), CreateSessionInput{
+		UserID:    userID,
+		Email:     "race-create@example.com",
+		Role:      "USER",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, info)
+
+	assert.Equal(t, 0, manager.cache.Size())
+}
+
+func TestManager_GetByTokenHash_DoesNotCacheForUserInvalidatedDuringRead(t *testing.T) {
+	db := setupTestDB(t)
+	const userID = "user-race-read"
+	createTestUser(t, db, userID, "race-read@example.com", "USER")
+
+	manager := NewManager(db, ManagerConfig{CacheMaxSize: 100, CacheTTL: 5 * time.Minute})
+	defer manager.cache.Stop()
+
+	ctx := context.Background()
+	info, err := manager.Create(ctx, CreateSessionInput{
+		UserID:    userID,
+		Email:     "race-read@example.com",
+		Role:      "USER",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	manager.cache.Clear()
+
+	// Simulate deleteUser/LogoutAll invalidating the user's cached sessions
+	// while the session row is being read from the database.
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:invalidate", func(*gorm.DB) {
+		manager.cache.DeleteByUserID(userID)
+	}))
+
+	cached, err := manager.GetByTokenHash(ctx, info.TokenHash)
+	require.NoError(t, err)
+	require.NotNil(t, cached)
+	assert.Equal(t, userID, cached.UserID)
+
+	assert.Equal(t, 0, manager.cache.Size())
+}
+
+// A session read that starts after LogoutAll cleared the cache but before the
+// DB delete commits must not be cached: the cache is invalidated again after
+// the delete, so the read's start time is before the last invalidation.
+func TestManager_DeleteByUserID_DoesNotRecacheSessionReadBeforeDBDelete(t *testing.T) {
+	// No default transaction around Delete, so the read below can use the
+	// single pooled connection from inside the delete callback.
+	db := setupTestDB(t).Session(&gorm.Session{SkipDefaultTransaction: true})
+	const userID = "user-race-logout-all"
+	createTestUser(t, db, userID, "race-logout-all@example.com", "USER")
+
+	manager := NewManager(db, ManagerConfig{CacheMaxSize: 100, CacheTTL: 5 * time.Minute})
+	defer manager.cache.Stop()
+
+	ctx := context.Background()
+	info, err := manager.Create(ctx, CreateSessionInput{
+		UserID:    userID,
+		Email:     "race-logout-all@example.com",
+		Role:      "USER",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	manager.cache.Clear()
+
+	// Simulate a request that misses the cache and reads the session row
+	// after LogoutAll cleared the cache but before the row is deleted.
+	var readErr error
+	var readCached *CachedSession
+	reads := 0
+	require.NoError(t, db.Callback().Delete().Before("gorm:delete").Register("test:read-during-logout-all", func(*gorm.DB) {
+		reads++
+		readCached, readErr = manager.GetByTokenHash(ctx, info.TokenHash)
+	}))
+
+	require.NoError(t, manager.DeleteByUserID(ctx, userID))
+	require.Equal(t, 1, reads)
+	require.NoError(t, readErr)
+	require.NotNil(t, readCached, "the read must see the row that is not yet deleted")
+
+	_, ok := manager.cache.Get(info.TokenHash)
+	assert.False(t, ok, "a session read before the DB delete must not stay cached after LogoutAll")
+	assert.Equal(t, 0, manager.cache.Size())
+}
+
+func TestManager_DeleteByUserID_ReturnsDBError(t *testing.T) {
+	db := setupTestDB(t)
+	manager := NewManager(db, ManagerConfig{CacheMaxSize: 100, CacheTTL: 5 * time.Minute})
+	defer manager.cache.Stop()
+
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, sqlDB.Close())
+
+	err = manager.DeleteByUserID(context.Background(), "user-1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "database is closed")
+}
+
+// An operation that started more than ttl ago must not fill the cache: the
+// user's invalidation after it may already have been pruned by cleanup.
+func TestCache_SetIfNotInvalidatedSince_RefusesOperationOlderThanTTL(t *testing.T) {
+	cache := NewCache(CacheConfig{MaxSize: 10, TTL: 10 * time.Millisecond})
+	defer cache.Stop()
+
+	since := time.Now()
+	cache.DeleteByUserID("u1") // logged out after the read started
+	time.Sleep(20 * time.Millisecond)
+	cache.cleanup() // ...and that invalidation is now forgotten
+
+	ok := cache.SetIfNotInvalidatedSince("hash-1", &CachedSession{UserID: "u1", SessionID: "s1", ExpiresAt: time.Now().Add(time.Hour)}, since)
+	assert.False(t, ok)
+	assert.Equal(t, 0, cache.Size())
 }

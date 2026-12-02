@@ -43,6 +43,7 @@ func seedTenantFixtures(t *testing.T, r *Resolver) *tenantFixtures {
 	bg := context.Background()
 
 	f := &tenantFixtures{g1: cuid.New(), g2: cuid.New()}
+	createParentGroups(t, r.db, f.g1, f.g2) // parent rows (foreign keys are enforced)
 	f.p1 = &models.Project{Name: "P1", GroupID: &f.g1}
 	require.NoError(t, r.ProjectRepo.Create(bg, f.p1))
 	f.p0 = &models.Project{Name: "P0"}

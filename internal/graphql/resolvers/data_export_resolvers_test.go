@@ -40,6 +40,13 @@ func seedDataExport(t *testing.T, r *Resolver, groupID, otherGroupID *string) ex
 	ctx := context.Background()
 	require.NoError(t, r.db.AutoMigrate(&models.Effect{}, &models.EffectFixture{}, &models.EffectChannel{}, &models.CueEffect{}))
 
+	// Parent group rows (foreign keys are enforced).
+	for _, g := range []*string{groupID, otherGroupID} {
+		if g != nil {
+			createParentGroups(t, r.db, *g)
+		}
+	}
+
 	var s exportSeed
 	proj := &models.Project{Name: "Export Show", GroupID: groupID}
 	require.NoError(t, r.ProjectRepo.Create(ctx, proj))

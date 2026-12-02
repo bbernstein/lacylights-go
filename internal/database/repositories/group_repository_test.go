@@ -17,7 +17,7 @@ import (
 
 func setupGroupTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 

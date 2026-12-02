@@ -10,6 +10,7 @@ import (
 	"github.com/bbernstein/lacylights-go/internal/database/repositories"
 	"github.com/bbernstein/lacylights-go/internal/services/pubsub"
 	"github.com/bbernstein/lacylights-go/internal/services/undo"
+	"github.com/bbernstein/lacylights-go/internal/testsupport"
 	"github.com/glebarez/sqlite"
 	"github.com/lucsky/cuid"
 	"gorm.io/gorm"
@@ -18,15 +19,24 @@ import (
 
 func setupUndoTestDB(t *testing.T) (*gorm.DB, func()) {
 	t.Helper()
+	return setupUndoTestDBWith(t, testsupport.OpenMemoryDBWithFK)
+}
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+// setupUndoTestDBNoFK is setupUndoTestDB without foreign-key enforcement, for
+// tests that deliberately model legacy orphans.
+func setupUndoTestDBNoFK(t *testing.T) (*gorm.DB, func()) {
+	t.Helper()
+	return setupUndoTestDBWith(t, testsupport.OpenMemoryDB)
+}
+
+func setupUndoTestDBWith(t *testing.T, open func(testing.TB, gorm.Dialector, *gorm.Config) *gorm.DB) (*gorm.DB, func()) {
+	t.Helper()
+
+	db := open(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
-	if err != nil {
-		t.Fatalf("Failed to open in-memory database: %v", err)
-	}
 
-	err = db.AutoMigrate(
+	err := db.AutoMigrate(
 		&models.Project{},
 		&models.FixtureDefinition{},
 		&models.ChannelDefinition{},

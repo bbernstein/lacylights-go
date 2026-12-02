@@ -372,6 +372,88 @@ func (r *EffectRepository) CreateWithFixtures(ctx context.Context, effect *model
 	})
 }
 
+// RestoreWithFixtures writes effect and replaces all of its effect fixtures
+// and their channels in one transaction. It is the undo restore of an effect
+// snapshot. When create is true the effect row is inserted (Create, with the
+// ID defaulted as in Create); otherwise it is saved (Save, as in Update).
+// Then the effect's current effect_fixtures and effect_channels are deleted,
+// and each of fixtures is inserted under a new ID with its FixtureID,
+// PhaseOffset, AmplitudeScale and EffectOrder. Each of channels is inserted
+// under a new ID with its ChannelOffset, ChannelType, AmplitudeScale and
+// FrequencyScale, attached to the new row of the fixture whose old ID its
+// EffectFixtureID names; a channel whose fixture is not in fixtures is
+// skipped.
+//
+// If any step fails, for example an effect fixture whose fixture instance the
+// effect_fixtures.fixture_id foreign key rejects because it was deleted, the
+// whole change rolls back: the effect keeps its previous row, fixtures and
+// channels (or is not created), and the error is returned.
+func (r *EffectRepository) RestoreWithFixtures(ctx context.Context, effect *models.Effect, create bool, fixtures []models.EffectFixture, channels []models.EffectChannel) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if create {
+			if effect.ID == "" {
+				effect.ID = cuid.New()
+			}
+			if err := tx.Create(effect).Error; err != nil {
+				return err
+			}
+		} else if err := tx.Save(effect).Error; err != nil {
+			return err
+		}
+
+		var oldFixtureIDs []string
+		if err := tx.Model(&models.EffectFixture{}).
+			Where("effect_id = ?", effect.ID).
+			Pluck("id", &oldFixtureIDs).Error; err != nil {
+			return err
+		}
+		if len(oldFixtureIDs) > 0 {
+			if err := tx.Where("effect_fixture_id IN ?", oldFixtureIDs).
+				Delete(&models.EffectChannel{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Where("effect_id = ?", effect.ID).
+			Delete(&models.EffectFixture{}).Error; err != nil {
+			return err
+		}
+
+		newFixtureID := make(map[string]string, len(fixtures))
+		for _, f := range fixtures {
+			ef := &models.EffectFixture{
+				ID:             cuid.New(),
+				EffectID:       effect.ID,
+				FixtureID:      f.FixtureID,
+				PhaseOffset:    f.PhaseOffset,
+				AmplitudeScale: f.AmplitudeScale,
+				EffectOrder:    f.EffectOrder,
+			}
+			if err := tx.Create(ef).Error; err != nil {
+				return err
+			}
+			newFixtureID[f.ID] = ef.ID
+		}
+		for _, c := range channels {
+			fixtureID, ok := newFixtureID[c.EffectFixtureID]
+			if !ok {
+				continue
+			}
+			ec := &models.EffectChannel{
+				ID:              cuid.New(),
+				EffectFixtureID: fixtureID,
+				ChannelOffset:   c.ChannelOffset,
+				ChannelType:     c.ChannelType,
+				AmplitudeScale:  c.AmplitudeScale,
+				FrequencyScale:  c.FrequencyScale,
+			}
+			if err := tx.Create(ec).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // DeleteEffectFixtures deletes all fixtures for an effect.
 func (r *EffectRepository) DeleteEffectFixtures(ctx context.Context, effectID string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

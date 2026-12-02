@@ -223,7 +223,7 @@ type GroupInvitation struct {
 
 	// Relations
 	Group     *UserGroup `gorm:"foreignKey:GroupID"`
-	InvitedBy *User      `gorm:"foreignKey:InvitedByID"`
+	InvitedBy *User      `gorm:"foreignKey:InvitedByID;-:migration"`
 }
 
 func (GroupInvitation) TableName() string { return "group_invitations" }

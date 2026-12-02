@@ -22,12 +22,25 @@ import (
 	"github.com/bbernstein/lacylights-go/internal/testsupport"
 )
 
-// testSetup creates a test GraphQL server with an in-memory database
+// testSetup creates a test GraphQL server with an in-memory database that
+// enforces foreign keys.
 func testSetup(t *testing.T) (*client.Client, *Resolver, func()) {
+	t.Helper()
+	return testSetupWith(t, testsupport.OpenMemoryDBWithFK)
+}
+
+// testSetupNoFK is testSetup without foreign-key enforcement, for tests that
+// deliberately model legacy orphans (rows whose parent is gone).
+func testSetupNoFK(t *testing.T) (*client.Client, *Resolver, func()) {
+	t.Helper()
+	return testSetupWith(t, testsupport.OpenMemoryDB)
+}
+
+func testSetupWith(t *testing.T, open func(testing.TB, gorm.Dialector, *gorm.Config) *gorm.DB) (*client.Client, *Resolver, func()) {
 	t.Helper()
 
 	// Create in-memory SQLite database
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+	db := open(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 

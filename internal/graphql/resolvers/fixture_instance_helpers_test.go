@@ -21,7 +21,7 @@ func strPtr(s string) *string { return &s }
 // repo-lookup fallback path in lookupDefinition.
 func newResolverWithFixtureRepo(t *testing.T) (*fixtureInstanceResolver, *gorm.DB) {
 	t.Helper()
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	if err := db.AutoMigrate(

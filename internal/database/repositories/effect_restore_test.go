@@ -350,7 +350,7 @@ func TestEffectRepository_RestoreEffectMemberships_ChannelsOfCollidingMembership
 func TestEffectRepository_Restore_EmptyInputIsNoOp(t *testing.T) {
 	// A database with NO tables: any query would fail with "no such table",
 	// so a nil error proves the empty-input path never touches the DB.
-	db := testsupport.OpenMemoryDB(t, sqlite.Open(":memory:"), &gorm.Config{
+	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	ctx := context.Background()
