@@ -28,6 +28,7 @@ import (
 	"github.com/bbernstein/lacylights-go/internal/auth"
 	"github.com/bbernstein/lacylights-go/internal/database/models"
 	"github.com/bbernstein/lacylights-go/internal/graphql/generated"
+	"github.com/bbernstein/lacylights-go/internal/middleware"
 )
 
 // =============================================================================
@@ -240,10 +241,20 @@ func minimalLiteral(schema *ast.Schema, typ *ast.Type) string {
 
 func postGraphQL(t *testing.T, srv http.Handler, ctx context.Context, query string) gqlResponse {
 	t.Helper()
+	return serveGraphQL(t, srv, newGraphQLRequest(t, query).WithContext(ctx))
+}
+
+func newGraphQLRequest(t *testing.T, query string) *http.Request {
+	t.Helper()
 	body, err := json.Marshal(map[string]any{"query": query})
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(body)).WithContext(ctx)
+	req := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	return req
+}
+
+func serveGraphQL(t *testing.T, srv http.Handler, req *http.Request) gqlResponse {
+	t.Helper()
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 
@@ -285,16 +296,24 @@ func TestAuthGate_EveryRootFieldIsClassified(t *testing.T) {
 				f.key(), authGateGoldenFile)
 		}
 	}
-	preAuth := map[string]bool{}
+	preAuth, local := map[string]bool{}, map[string]bool{}
 	for key, class := range classes {
 		if !inSchema[key] {
 			t.Errorf("%s is in %s but not in the schema; remove or rename its line", key, authGateGoldenFile)
 		}
-		if class == classPreAuth {
+		switch class {
+		case classPreAuth:
 			preAuth[key] = true
+		case classLocal:
+			local[key] = true
 		}
 	}
 	assert.Equal(t, preAuth, preAuthRootFields, "the pre-auth lines must equal preAuthRootFields")
+	assert.Equal(t, local, directLoopbackRootFields, "the local lines must equal directLoopbackRootFields")
+	assert.Len(t, local, 2)
+	for key := range directLoopbackRootFields {
+		assert.NotContains(t, preAuthRootFields, key, "%s must be in one list only", key)
+	}
 }
 
 func TestAuthGate_DeniesAnonymous_EveryRootField(t *testing.T) {
@@ -559,6 +578,120 @@ func TestAuthGate_NestedGroupFields(t *testing.T) {
 			assert.True(t, ran, field)
 		}
 	})
+}
+
+// The on-device Wi-Fi scripts call two root fields from the same host without
+// an identity. Nothing else opens, and a proxied or browser request does not
+// count as local. The server is stubbed, so nothing touches the host's network.
+func TestAuthGate_DirectLoopbackFields(t *testing.T) {
+	srv, r := newStubbedAuthGateServer(t, true)
+	authenticate := middleware.NewAuthMiddlewareWithDB(r.AuthService, r.db).Authenticate
+	h := authenticate(srv)
+
+	const (
+		startAPMode = `mutation{startAPMode{success message mode}}`
+		wifiStatus  = `{wifiStatus{available}}`
+		loopback    = "127.0.0.1:5000"
+		remote      = "10.0.0.7:5555"
+	)
+	allowed, refused := errResolverReached.Error(), ErrNotAuthenticated.Error()
+
+	for _, tc := range []struct {
+		name       string
+		remoteAddr string
+		header     string
+		query      string
+		want       string
+	}{
+		{"startAPMode_loopback", loopback, "", startAPMode, allowed},
+		{"wifiStatus_loopback", loopback, "", wifiStatus, allowed},
+		{"startAPMode_ipv6_loopback", "[::1]:5000", "", startAPMode, allowed},
+		{"startAPMode_proxied", loopback, "X-Real-IP", startAPMode, refused},
+		{"wifiStatus_proxied", loopback, "X-Real-IP", wifiStatus, refused},
+		{"startAPMode_browser", loopback, "Origin", startAPMode, refused},
+		{"wifiStatus_browser", loopback, "Origin", wifiStatus, refused},
+		{"startAPMode_remote", remote, "", startAPMode, refused},
+		{"wifiStatus_remote", remote, "", wifiStatus, refused},
+		{"stopAPMode_loopback", loopback, "", `mutation{stopAPMode{success}}`, refused},
+		{"projects_loopback", loopback, "", `{projects{id}}`, refused},
+		{"alias_of_local_name", loopback, "", `mutation{startAPMode:stopAPMode{success}}`, refused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := newGraphQLRequest(t, tc.query)
+			req.RemoteAddr = tc.remoteAddr
+			if tc.header != "" {
+				req.Header.Set(tc.header, "http://10.0.0.7")
+			}
+			res := serveGraphQL(t, h, req)
+			require.Equal(t, http.StatusOK, res.Status, res.Body)
+			assert.Equal(t, []string{tc.want}, res.messages())
+		})
+	}
+
+	t.Run("every_other_field_stays_closed", func(t *testing.T) {
+		var ctx context.Context
+		req := httptest.NewRequest(http.MethodPost, "/graphql", nil)
+		req.RemoteAddr = loopback
+		authenticate(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			ctx = req.Context()
+		})).ServeHTTP(httptest.NewRecorder(), req)
+		require.True(t, middleware.IsDirectLoopback(ctx))
+
+		for key, class := range readAuthGateGolden(t) {
+			object, field, _ := strings.Cut(key, ".")
+			ran, err := interceptField(t, r, ctx, object, field)
+			if class == classAuthenticated {
+				assert.ErrorIs(t, err, ErrNotAuthenticated, key)
+				assert.False(t, ran, key)
+			} else {
+				assert.NoError(t, err, key)
+				assert.True(t, ran, key)
+			}
+		}
+		for key := range authOnlyNestedFields {
+			object, field, _ := strings.Cut(key, ".")
+			ran, err := interceptField(t, r, ctx, object, field)
+			assert.ErrorIs(t, err, ErrNotAuthenticated, key)
+			assert.False(t, ran, key)
+		}
+	})
+
+	// A WebSocket keeps the mark from its upgrade request.
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	for _, tc := range []struct {
+		name   string
+		origin string
+		want   string
+	}{
+		{"websocket_script", "", allowed},
+		{"websocket_browser", ts.URL, refused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			header := http.Header{}
+			if tc.origin != "" {
+				header.Set("Origin", tc.origin)
+			}
+			conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http"),
+				&websocket.DialOptions{Subprotocols: []string{"graphql-transport-ws"}, HTTPHeader: header})
+			require.NoError(t, err)
+			defer func() { _ = conn.CloseNow() }()
+
+			require.NoError(t, wsjson.Write(ctx, conn, map[string]any{"type": "connection_init"}))
+			var msg wsMessage
+			require.NoError(t, wsjson.Read(ctx, conn, &msg))
+			require.Equal(t, "connection_ack", msg.Type)
+			require.NoError(t, wsjson.Write(ctx, conn, map[string]any{
+				"id": "1", "type": "subscribe", "payload": map[string]any{"query": wifiStatus},
+			}))
+			for msg.Type != "next" && msg.Type != "error" {
+				require.NoError(t, wsjson.Read(ctx, conn, &msg))
+			}
+			assert.Contains(t, string(msg.Payload), tc.want)
+		})
+	}
 }
 
 // TestAuthGate_AnonymousReachableTypes pins which object types a caller

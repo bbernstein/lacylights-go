@@ -37,6 +37,15 @@ var preAuthRootFields = map[string]bool{
 	"Query.buildInfo": true,
 }
 
+// directLoopbackRootFields are the root fields that also run without an identity
+// when the request comes straight from a program on this host (see
+// middleware.IsDirectLoopback). Keys are "Object.field". The Raspberry Pi's
+// Wi-Fi recovery and health scripts call these two and have no credentials.
+var directLoopbackRootFields = map[string]bool{
+	"Mutation.startAPMode": true,
+	"Query.wifiStatus":     true,
+}
+
 // authOnlyNestedFields are the non-root fields that also need an identity when
 // auth is enabled. Keys are "Object.field". The fe reads groups { id name
 // isPersonal } of its own device before login, so the other UserGroup fields
@@ -60,8 +69,9 @@ var (
 
 // AuthGate returns the gqlgen extension that requires an identity (a JWT
 // session or an approved device) for every root field when auth is enabled.
-// New root fields are denied by default; the exceptions are preAuthRootFields
-// and GraphQL introspection (names starting with "__"; the schema is public).
+// New root fields are denied by default; the exceptions are preAuthRootFields,
+// directLoopbackRootFields (only for direct loopback requests), and GraphQL
+// introspection (names starting with "__"; the schema is public).
 // A denied field returns ErrNotAuthenticated and its resolver does not run.
 // When auth is disabled, the gate does nothing.
 //
@@ -88,10 +98,14 @@ func (g *authGate) InterceptField(ctx context.Context, next graphql.Resolver) (a
 	}
 
 	fc := graphql.GetFieldContext(ctx)
-	if needsIdentity(fc.Object, fc.Field.Name) && !middleware.IsAuthenticated(ctx) {
-		return nil, ErrNotAuthenticated
+	object, field := fc.Object, fc.Field.Name
+	if !needsIdentity(object, field) || middleware.IsAuthenticated(ctx) {
+		return next(ctx)
 	}
-	return next(ctx)
+	if directLoopbackRootFields[object+"."+field] && middleware.IsDirectLoopback(ctx) {
+		return next(ctx)
+	}
+	return nil, ErrNotAuthenticated
 }
 
 // needsIdentity reports whether a field is closed to callers without an
