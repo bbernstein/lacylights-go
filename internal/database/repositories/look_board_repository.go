@@ -107,6 +107,46 @@ func (r *LookBoardRepository) DeleteButtons(ctx context.Context, boardID string)
 	return r.db.WithContext(ctx).Delete(&models.LookBoardButton{}, "look_board_id = ?", boardID).Error
 }
 
+// RestoreWithButtons writes board and replaces all of its buttons in one
+// transaction. When create is true the board row is inserted (Create, with
+// ID and RefID defaulted as in Create); otherwise it is saved (Save, as in
+// Update). Then every button of board.ID is deleted and buttons are inserted
+// one by one, each with a new ID when it has none.
+//
+// If any step fails, for example a button whose look the
+// look_board_buttons.look_id foreign key rejects because the look is gone,
+// the whole change rolls back: the board keeps its previous row and buttons
+// (or is not created), and the error is returned.
+func (r *LookBoardRepository) RestoreWithButtons(ctx context.Context, board *models.LookBoard, create bool, buttons []models.LookBoardButton) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if create {
+			if board.ID == "" {
+				board.ID = cuid.New()
+			}
+			if board.RefID == "" {
+				board.RefID = board.ID
+			}
+			if err := tx.Create(board).Error; err != nil {
+				return err
+			}
+		} else if err := tx.Save(board).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&models.LookBoardButton{}, "look_board_id = ?", board.ID).Error; err != nil {
+			return err
+		}
+		for i := range buttons {
+			if buttons[i].ID == "" {
+				buttons[i].ID = cuid.New()
+			}
+			if err := tx.Create(&buttons[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // CreateWithButtons creates a look board with its buttons in a transaction.
 func (r *LookBoardRepository) CreateWithButtons(ctx context.Context, board *models.LookBoard, buttons []models.LookBoardButton) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

@@ -314,3 +314,31 @@ func (r *Resolver) reapplyActiveLookIfNeeded(ctx context.Context, lookID string)
 	log.Printf("Re-applied active look %s after update", lookID)
 	return nil
 }
+
+// replacementFixtureValues builds the rows that replace all of a look's
+// fixture values (updateLook, and updateLookPartial with mergeFixtures
+// false). Each input's channels are validated and serialized before anything
+// is written. A value's lookOrder is its position in the input unless the
+// input sets lookOrder.
+func replacementFixtureValues(lookID string, inputs []*generated.FixtureValueInput) ([]models.FixtureValue, error) {
+	values := make([]models.FixtureValue, 0, len(inputs))
+	for i, fv := range inputs {
+		channelsJSON, err := serializeSparseChannels(fv.Channels)
+		if err != nil {
+			return nil, fmt.Errorf("failed to serialize channels for fixture %s: %w", fv.FixtureID, err)
+		}
+
+		lookOrder := i
+		if fv.LookOrder.IsSet() && fv.LookOrder.Value() != nil {
+			lookOrder = *fv.LookOrder.Value()
+		}
+
+		values = append(values, models.FixtureValue{
+			LookID:    lookID,
+			FixtureID: fv.FixtureID,
+			Channels:  channelsJSON,
+			LookOrder: &lookOrder,
+		})
+	}
+	return values, nil
+}

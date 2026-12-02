@@ -232,6 +232,40 @@ func (r *LookRepository) UpdateAndReplaceFixtureValues(ctx context.Context, look
 	})
 }
 
+// ReplaceFixtureValues replaces all of a look's fixture values in one
+// transaction. When look is non-nil, it is saved first (a full-row Save, like
+// Update) in the same transaction. Then every fixture_values row of lookID is
+// deleted and values are inserted one by one, each with LookID set to lookID
+// and a new ID when it has none.
+//
+// If any step fails, for example an insert that the fixture_values.fixture_id
+// foreign key rejects because the fixture does not exist, the whole change
+// rolls back: the look keeps its previous row and fixture values, and the
+// error is returned. With foreign keys enforced, a delete followed by inserts
+// outside a transaction would leave the look empty or partial instead.
+func (r *LookRepository) ReplaceFixtureValues(ctx context.Context, lookID string, look *models.Look, values []models.FixtureValue) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if look != nil {
+			if err := tx.Save(look).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Delete(&models.FixtureValue{}, "look_id = ?", lookID).Error; err != nil {
+			return err
+		}
+		for i := range values {
+			if values[i].ID == "" {
+				values[i].ID = cuid.New()
+			}
+			values[i].LookID = lookID
+			if err := tx.Create(&values[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // GetFixtureValue returns a specific fixture value by look and fixture ID.
 func (r *LookRepository) GetFixtureValue(ctx context.Context, lookID, fixtureID string) (*models.FixtureValue, error) {
 	var value models.FixtureValue

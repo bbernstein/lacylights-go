@@ -405,10 +405,11 @@ var userOwnedModels = []any{
 // authentication does not read the session cache: the auth middleware
 // checks every request against the database (SessionManager().GetByID), so
 // a deleted session is rejected on the next request. The cache guard
-// (session.Cache.SetIfNotInvalidatedSince) is hardening for the cache
-// readers, GetByTokenHash and ValidateSession, which no request path calls
-// today: it refuses to re-cache a session that was read from the database
-// before LogoutAll finished.
+// (session.Cache.SetIfNotInvalidatedSince) is hardening for the one cache
+// reader, session.Manager.GetByTokenHash, which no request path calls today:
+// it refuses to re-cache a session that was read from the database before
+// LogoutAll finished. auth.Service.ValidateSession does not read the cache;
+// like the middleware, it reads the database through GetByID.
 func (r *Resolver) deleteUser(ctx context.Context, id string) (bool, error) {
 	if err := r.requireAdmin(ctx); err != nil {
 		return false, err

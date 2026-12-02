@@ -1944,46 +1944,25 @@ func (r *mutationResolver) UpdateLook(ctx context.Context, id string, input gene
 		look.Description = input.Description.Value()
 	}
 
-	// Update the look
-	if err := r.LookRepo.Update(ctx, look); err != nil {
+	if input.FixtureValues.IsSet() {
+		// Save the look and replace its fixture values in one transaction.
+		// If a value is rejected (for example by the fixture_values.fixture_id
+		// foreign key, for a fixture ID that does not exist), nothing changes:
+		// the look keeps its name and values, and no undo is recorded.
+		values, err := replacementFixtureValues(id, input.FixtureValues.Value())
+		if err != nil {
+			return nil, err
+		}
+		if err := r.LookRepo.ReplaceFixtureValues(ctx, id, look, values); err != nil {
+			return nil, fmt.Errorf("failed to update look and replace its fixture values: %w", err)
+		}
+	} else if err := r.LookRepo.Update(ctx, look); err != nil {
 		return nil, err
 	}
 
 	// Notify cue lists if name changed
 	if nameChanged {
 		r.notifyLookNameChange(ctx, id, newName)
-	}
-
-	// Handle fixture values if provided
-	if input.FixtureValues.IsSet() {
-		// Delete existing fixture values
-		if err := r.LookRepo.DeleteFixtureValues(ctx, id); err != nil {
-			return nil, fmt.Errorf("failed to delete existing fixture values: %w", err)
-		}
-
-		// Add new fixture values
-		fixtureValues := input.FixtureValues.Value()
-		for i, fv := range fixtureValues {
-			channelsJSON, err := serializeSparseChannels(fv.Channels)
-			if err != nil {
-				return nil, fmt.Errorf("failed to serialize channels for fixture %s: %w", fv.FixtureID, err)
-			}
-
-			lookOrder := i
-			if fv.LookOrder.IsSet() && fv.LookOrder.Value() != nil {
-				lookOrder = *fv.LookOrder.Value()
-			}
-
-			fixtureValue := &models.FixtureValue{
-				LookID:    id,
-				FixtureID: fv.FixtureID,
-				Channels:  channelsJSON,
-				LookOrder: &lookOrder,
-			}
-			if err := r.LookRepo.CreateFixtureValue(ctx, fixtureValue); err != nil {
-				return nil, fmt.Errorf("failed to create fixture value: %w", err)
-			}
-		}
 	}
 
 	// Re-apply the look if it's currently active
@@ -2381,7 +2360,30 @@ func (r *mutationResolver) UpdateLookPartial(ctx context.Context, lookID string,
 		updated = true
 	}
 
-	if updated {
+	// Default to merging (not replacing)
+	merge := true
+	if mergeFixtures != nil {
+		merge = *mergeFixtures
+	}
+
+	if len(fixtureValues) > 0 && !merge {
+		// Replace all fixture values: save the look (when it changed) and
+		// replace its values in one transaction. If a value is rejected (for
+		// example by the fixture_values.fixture_id foreign key, for a fixture
+		// ID that does not exist), nothing changes: the look keeps its name
+		// and values, and no undo is recorded.
+		values, err := replacementFixtureValues(lookID, fixtureValues)
+		if err != nil {
+			return nil, err
+		}
+		var save *models.Look
+		if updated {
+			save = look
+		}
+		if err := r.LookRepo.ReplaceFixtureValues(ctx, lookID, save, values); err != nil {
+			return nil, fmt.Errorf("failed to update look and replace its fixture values: %w", err)
+		}
+	} else if updated {
 		if err := r.LookRepo.Update(ctx, look); err != nil {
 			return nil, err
 		}
@@ -2392,21 +2394,8 @@ func (r *mutationResolver) UpdateLookPartial(ctx context.Context, lookID string,
 		r.notifyLookNameChange(ctx, lookID, *name)
 	}
 
-	// Handle fixture values if provided
-	if len(fixtureValues) > 0 {
-		// Default to merging (not replacing)
-		merge := true
-		if mergeFixtures != nil {
-			merge = *mergeFixtures
-		}
-
-		if !merge {
-			// Replace all fixture values
-			if err := r.LookRepo.DeleteFixtureValues(ctx, lookID); err != nil {
-				return nil, fmt.Errorf("failed to delete existing fixture values: %w", err)
-			}
-		}
-
+	// Merge fixture values if provided
+	if len(fixtureValues) > 0 && merge {
 		// Get existing fixture values for merge logic
 		existingValues, err := r.LookRepo.GetFixtureValues(ctx, lookID)
 		if err != nil {
@@ -2429,7 +2418,7 @@ func (r *mutationResolver) UpdateLookPartial(ctx context.Context, lookID string,
 				return nil, fmt.Errorf("failed to serialize channels for fixture %s: %w", fv.FixtureID, err)
 			}
 
-			if existing, exists := existingMap[fv.FixtureID]; exists && merge {
+			if existing, exists := existingMap[fv.FixtureID]; exists {
 				// Update existing fixture value
 				existing.Channels = channelsJSON
 				if err := r.LookRepo.UpdateFixtureValue(ctx, existing); err != nil {
