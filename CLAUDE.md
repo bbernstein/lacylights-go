@@ -95,8 +95,13 @@ The GraphQL schema at `internal/graphql/schema/schema.graphql` is the **source o
   `runSchemaMigrations`, then `loadOFLThenRepairOrphans`, then `migrations.EnforceForeignKeys`
   (backup, normalization to the 44 canonical FKs, violation cleanup), and finally reconnects with
   `foreign_keys(1)`.
-- Every AutoMigrate, table rebuild and DROP TABLE belongs in `runSchemaMigrations`, which refuses to
-  run with foreign keys on (DROP TABLE would fire ON DELETE CASCADE).
+- Every AutoMigrate, table rebuild and DROP TABLE must run on the FK-off connection, before the
+  `foreign_keys(1)` reconnect (with FKs on, DROP TABLE would fire ON DELETE CASCADE). There are two
+  such places: `runSchemaMigrations` (AutoMigrate and schema migrations) and
+  `migrations.NormalizeForeignKeys` inside `EnforceForeignKeys` (the 12-step FK rebuild). Both refuse
+  to run with foreign keys on.
+- `runSchemaMigrations` ends with `migrations.EnsureForeignKeyIndexes`, which indexes every canonical
+  child column that has no index (`idx_<table>_<column>`), so FK checks on parent deletes do not scan.
 - The FK step never stops startup: any failure or unresolved violation boots FK-off with a WARNING.
 - A boot that changes data first writes `<db dir>/backups/<db>.pre-fk-<UTC>.bak` (0600, folder 0700);
   the newest `KeepBackups` (3) are kept.

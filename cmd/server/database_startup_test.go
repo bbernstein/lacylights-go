@@ -572,3 +572,54 @@ func TestPrepareDatabase_InMemory_KeepsSchemaForeignKeysOff(t *testing.T) {
 	assert.Contains(t, logs.String(), "WARNING: foreign-key migration failed: in-memory database: a reconnect would open a new, empty database; starting with foreign-key enforcement OFF")
 	assert.NotContains(t, logs.String(), "Foreign key enforcement ON")
 }
+
+// leadingIndexColumn reports whether some index on table starts with column.
+func leadingIndexColumn(t *testing.T, db *gorm.DB, table, column string) bool {
+	t.Helper()
+	return countWhere(t, db,
+		"SELECT count(*) FROM pragma_index_list(?) AS il JOIN pragma_index_info(il.name) AS ii WHERE ii.seqno = 0 AND ii.name = ?",
+		table, column) > 0
+}
+
+func TestPrepareDatabase_PrismaEra_IndexesForeignKeyChildColumns(t *testing.T) {
+	cfg, path := startupConfig(t)
+	setup := applyPrismaMigrations(t, path)
+	seedPrismaDB(t, setup)
+	require.False(t, leadingIndexColumn(t, setup, "mode_channels", "channel_id"), "fixture precondition")
+	require.False(t, leadingIndexColumn(t, setup, "channel_definitions", "definition_id"), "fixture precondition")
+	setupSQL, err := setup.DB()
+	require.NoError(t, err)
+	require.NoError(t, setupSQL.Close())
+
+	logs := captureStartupLog(t)
+	db := bootDatabase(t, cfg)
+
+	assert.Equal(t, 1, foreignKeysPragma(t, db))
+	for _, fk := range migrations.CanonicalForeignKeys {
+		assert.True(t, leadingIndexColumn(t, db, fk.Table, fk.Column), "%s.%s has no index that starts with it", fk.Table, fk.Column)
+	}
+	assert.Contains(t, logs.String(), "idx_mode_channels_channel_id")
+	assert.Contains(t, logs.String(), "idx_channel_definitions_definition_id")
+	assert.Equal(t, int64(1), countWhere(t, db, "SELECT count(*) FROM mode_channels"))
+
+	// A second boot creates no index.
+	require.NoError(t, database.Close())
+	logs = captureStartupLog(t)
+	db = bootDatabase(t, cfg)
+	assert.NotContains(t, logs.String(), "foreign-key child index")
+	assert.Equal(t, 1, foreignKeysPragma(t, db))
+}
+
+func TestRunSchemaMigrations_ForeignKeyIndexFailure_LogsAndContinues(t *testing.T) {
+	cfg, _ := startupConfig(t)
+	db := openFKOffSetupDB(t, cfg)
+	// Take the generated name with an index on another column.
+	execStatements(t, db,
+		"DROP INDEX IF EXISTS idx_fixture_group_members_fixture_id",
+		"CREATE INDEX idx_fixture_group_members_fixture_id ON fixture_group_members(group_id, fixture_id)",
+	)
+
+	logs := captureStartupLog(t)
+	require.NoError(t, runSchemaMigrations(db))
+	assert.Contains(t, logs.String(), "Warning: foreign-key child index creation failed")
+}

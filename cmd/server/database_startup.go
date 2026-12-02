@@ -307,5 +307,16 @@ func runSchemaMigrations(db *gorm.DB) error {
 		log.Printf("Warning: effect channel min/max migration failed: %v", err)
 	}
 
+	// With foreign keys enforced, deleting a parent row looks up its child
+	// rows. Index every canonical child column that has no index, so the
+	// lookup does not scan the child table (Prisma-era tables lack some).
+	// Runs last, once every table and column above exists. Indexes only
+	// affect speed, so a failure is logged and startup continues.
+	if created, err := migrations.EnsureForeignKeyIndexes(db); err != nil {
+		log.Printf("Warning: foreign-key child index creation failed: %v", err)
+	} else if len(created) > 0 {
+		log.Printf("Created %d foreign-key child index(es): %s", len(created), strings.Join(created, ", "))
+	}
+
 	return nil
 }
