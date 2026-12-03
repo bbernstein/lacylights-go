@@ -443,7 +443,7 @@ Pre-authorized device for device-based authentication.
 type Device {
   id: ID!
   name: String!
-  "Unique device fingerprint"
+  "Device fingerprint. Masked as '********' unless the caller is a system admin or this device itself."
   fingerprint: String!
   "Current status of the device"
   status: DeviceStatus!

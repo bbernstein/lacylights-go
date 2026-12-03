@@ -1359,6 +1359,7 @@ type CueListResolver interface {
 	UpdatedAt(ctx context.Context, obj *models.CueList) (string, error)
 }
 type DeviceResolver interface {
+	Fingerprint(ctx context.Context, obj *models.Device) (string, error)
 	Status(ctx context.Context, obj *models.Device) (DeviceStatus, error)
 	Permissions(ctx context.Context, obj *models.Device) (DevicePermissions, error)
 
@@ -9269,7 +9270,7 @@ Pre-authorized device for device-based authentication.
 type Device {
   id: ID!
   name: String!
-  "Unique device fingerprint"
+  "Device fingerprint. Masked as '********' unless the caller is a system admin or this device itself."
   fingerprint: String!
   "Current status of the device"
   status: DeviceStatus!
@@ -21854,7 +21855,7 @@ func (ec *executionContext) _Device_fingerprint(ctx context.Context, field graph
 			return ec.fieldContext_Device_fingerprint(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
-			return obj.Fingerprint, nil
+			return ec.Resolvers.Device().Fingerprint(ctx, obj)
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
@@ -21865,7 +21866,7 @@ func (ec *executionContext) _Device_fingerprint(ctx context.Context, field graph
 	)
 }
 func (ec *executionContext) fieldContext_Device_fingerprint(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("Device", field, false, false, "String")
+	return graphql.NewScalarFieldContext("Device", field, true, true, "String")
 }
 
 func (ec *executionContext) _Device_status(ctx context.Context, field graphql.CollectedField, obj *models.Device) (ret graphql.Marshaler) {
@@ -53240,10 +53241,11 @@ func (ec *executionContext) _Device(ctx context.Context, sel ast.SelectionSet, o
 				atomic.AddUint32(&out.Invalids, 1)
 			}
 		case "fingerprint":
-			out.Values[i] = ec._Device_fingerprint(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				atomic.AddUint32(&out.Invalids, 1)
-			}
+			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
+				true, true,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._Device_fingerprint(ctx, field, obj)
+				})
 		case "status":
 			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
 				true, true,

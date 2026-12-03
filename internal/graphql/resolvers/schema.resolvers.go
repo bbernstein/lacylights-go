@@ -124,6 +124,11 @@ func (r *cueListResolver) UpdatedAt(ctx context.Context, obj *models.CueList) (s
 	return obj.UpdatedAt.UTC().Format("2006-01-02T15:04:05.000Z"), nil
 }
 
+// Fingerprint is the resolver for the fingerprint field.
+func (r *deviceResolver) Fingerprint(ctx context.Context, obj *models.Device) (string, error) {
+	return r.visibleDeviceFingerprint(ctx, obj), nil
+}
+
 // Status is the resolver for the status field.
 func (r *deviceResolver) Status(ctx context.Context, obj *models.Device) (generated.DeviceStatus, error) {
 	switch obj.Status {

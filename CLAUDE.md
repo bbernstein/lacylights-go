@@ -149,6 +149,11 @@ The fade engine (`internal/services/fade/`) handles smooth DMX transitions:
   and setFixtureSourcePrecedence require admin. updateSetting/updateRepository/updateAllRepositories are admin-only;
   importProject MERGE requires access to targetProjectId (or authentication when it is omitted).
 
+### Device Fingerprint Visibility
+- `Device.fingerprint` is a field resolver (`visibleDeviceFingerprint`). System admins and the device itself
+  get the real value; everyone else gets `********`. With auth off the real value is returned.
+  Do not remove `fingerprint: resolver: true` from `gqlgen.yml`.
+
 ### Eos ASCII Import/Export
 - Parser/mapper: `internal/services/import_eos/`
 - Writer: `internal/services/export_eos/`
