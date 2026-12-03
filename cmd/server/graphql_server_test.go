@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -476,6 +477,60 @@ func TestGraphQLServer_AuthOn_GETQueryRefused(t *testing.T) {
 			assert.NotContains(t, res.Body, s.deleted.ID)
 		})
 	}
+}
+
+func TestGraphQLServer_AuthOn_MultipartRefused(t *testing.T) {
+	s := startAuthServer(t, true)
+	// The gate applies to multipart requests as it does to JSON ones.
+	post := func(header http.Header) serverResponse {
+		operations, err := json.Marshal(map[string]any{
+			"query": updateProjectMutation, "variables": map[string]any{"p": s.live.ID},
+		})
+		require.NoError(t, err)
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		require.NoError(t, form.WriteField("operations", string(operations)))
+		require.NoError(t, form.WriteField("map", "{}"))
+		require.NoError(t, form.Close())
+		req, err := http.NewRequest(http.MethodPost, s.url+"/graphql", &body)
+		require.NoError(t, err)
+		req.Header = header.Clone()
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		return doGraphQL(t, req)
+	}
+
+	requireRefused(t, post(anonymous()))
+	s.requireUnchanged(t)
+
+	// The same request with an identity succeeds, so it was well formed.
+	requireSucceeded(t, post(bearer(s.loginAdmin(t).AccessToken)))
+	var live models.Project
+	require.NoError(t, s.db.First(&live, "id = ?", s.live.ID).Error)
+	assert.Equal(t, "Renamed show", live.Name)
+}
+
+func TestGraphQLServer_AuthOn_GETMutationRefused(t *testing.T) {
+	s := startAuthServer(t, true)
+	// The GET transport refuses every mutation before the gate sees it, even with
+	// an identity or for a field that the gate would allow.
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		query  string
+	}{
+		{"pre_auth_field", anonymous(), `mutation{login(email:"` + testAdminEmail + `",password:"` + testAdminPassword + `"){accessToken}}`},
+		{"admin", bearer(s.loginAdmin(t).AccessToken), `mutation{deleteProject(id:"` + s.live.ID + `")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, s.url+"/graphql?query="+url.QueryEscape(tc.query), nil)
+			require.NoError(t, err)
+			req.Header = tc.header
+			res := doGraphQL(t, req)
+			assert.Equal(t, http.StatusNotAcceptable, res.Status, res.Body)
+			assert.Equal(t, []string{"GET requests only allow query operations"}, res.messages(), res.Body)
+		})
+	}
+	s.requireUnchanged(t)
 }
 
 func TestGraphQLServer_AuthOff_AnonymousAllowed(t *testing.T) {

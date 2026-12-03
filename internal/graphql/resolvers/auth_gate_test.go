@@ -733,3 +733,74 @@ func TestAuthGate_AnonymousReachableTypes(t *testing.T) {
 		"DeviceCheckResult", "DeviceRegistrationResult", "User", "UserGroup",
 	}, got)
 }
+
+// fieldsOpenBelow returns one sorted "Type: field field ..." line for each
+// object type below the given root fields. It leaves out authOnlyNestedFields
+// and does not follow them.
+func fieldsOpenBelow(schema *ast.Schema, roots map[string]bool) []string {
+	fields := map[string][]string{}
+	var visit func(typeName string)
+	visit = func(typeName string) {
+		def := schema.Types[typeName]
+		if _, seen := fields[typeName]; seen || !def.IsCompositeType() {
+			return
+		}
+		fields[typeName] = []string{}
+		for _, possible := range schema.GetPossibleTypes(def) {
+			visit(possible.Name)
+		}
+		for _, f := range def.Fields {
+			if strings.HasPrefix(f.Name, "__") || authOnlyNestedFields[typeName+"."+f.Name] {
+				continue
+			}
+			fields[typeName] = append(fields[typeName], f.Name)
+			visit(f.Type.Name())
+		}
+	}
+	for _, f := range allRootFields(schema) {
+		if roots[f.key()] {
+			visit(f.def.Type.Name())
+		}
+	}
+
+	lines := make([]string, 0, len(fields))
+	for typeName, names := range fields {
+		slices.Sort(names)
+		lines = append(lines, typeName+": "+strings.Join(names, " "))
+	}
+	slices.Sort(lines)
+	return lines
+}
+
+// TestAuthGate_NestedFieldsArePinned lists the nested fields that the gate
+// leaves to the resolvers, for each of the two open root-field lists. A new
+// field on one of these types fails this test. Before adding its name here,
+// decide whether it belongs in authOnlyNestedFields. (The older
+// TestAuthGate_AnonymousReachableTypes pins type names only.)
+func TestAuthGate_NestedFieldsArePinned(t *testing.T) {
+	schema := authGateSchema()
+
+	t.Run("pre_auth", func(t *testing.T) {
+		assert.Equal(t, []string{
+			"AuthPayload: accessToken expiresAt refreshToken user",
+			"AuthSettings: allowedMethods authEnabled deviceAuthEnabled passwordMinLength requireEmailVerification sessionDurationHours",
+			"AuthUser: createdAt email emailVerified groups id isActive lastLoginAt name permissions phone phoneVerified role updatedAt",
+			"BuildInfo: buildTime gitCommit version",
+			"Device: approvedAt approvedBy createdAt defaultRole defaultUser fingerprint groups id isAuthorized lastIPAddress lastSeenAt name permissions status updatedAt",
+			"DeviceAuthStatus: defaultUser device isAuthorized isPending",
+			"DeviceCheckResult: device message status",
+			"DeviceRegistrationResult: device message success",
+			"User: createdAt email id name role",
+			"UserGroup: createdAt description id isPersonal memberCount name permissions updatedAt",
+		}, fieldsOpenBelow(schema, preAuthRootFields))
+	})
+
+	t.Run("direct_loopback", func(t *testing.T) {
+		assert.Equal(t, []string{
+			"APClient: connectedAt hostname ipAddress macAddress",
+			"APConfig: channel clientCount ipAddress minutesRemaining ssid timeoutMinutes",
+			"WiFiModeResult: message mode success",
+			"WiFiStatus: apConfig available connected connectedClients enabled frequency ipAddress macAddress mode signalStrength ssid",
+		}, fieldsOpenBelow(schema, directLoopbackRootFields))
+	})
+}

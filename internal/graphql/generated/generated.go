@@ -11195,7 +11195,7 @@ type Query {
   me: AuthUser
   "Check if authentication is enabled"
   authEnabled: Boolean!
-  "Get global authentication settings (admin only when auth enabled)"
+  "Get global authentication settings (readable before login)"
   authSettings: AuthSettings!
   "Check if a device is authorized by fingerprint"
   checkDeviceAuthorization(fingerprint: String!): DeviceAuthStatus!

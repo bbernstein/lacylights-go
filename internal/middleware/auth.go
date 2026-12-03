@@ -91,7 +91,9 @@ func NewAuthMiddlewareWithDB(authService *auth.Service, db *gorm.DB) *AuthMiddle
 //   - Then checks for device fingerprint (X-Device-Fingerprint header)
 //   - When both are present, JWT provides user identity and device context is also set
 //   - If only device is approved, uses device identity as fallback
-//   - If no valid auth, passes through without context (resolvers check)
+//   - If no valid auth, passes through without context. The GraphQL auth gate
+//     then decides what may run (see resolvers.AuthGate), and the resolvers
+//     still make their own access checks.
 //
 // It also runs on the HTTP upgrade request of a GraphQL WebSocket connection,
 // so a cookie or header sent with the upgrade authenticates the connection;
@@ -126,7 +128,8 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 // "connectionParams" browser clients use in place of HTTP headers, which they
 // cannot set on a WebSocket upgrade). It never rejects a connection: like
 // Authenticate, a missing or invalid credential leaves the context
-// unauthenticated and the resolvers decide.
+// unauthenticated. For each operation, the GraphQL auth gate then decides what
+// may run, and the resolvers still make their own access checks.
 func (m *AuthMiddleware) WebsocketInitFunc() transport.WebsocketInitFunc {
 	return func(ctx context.Context, payload transport.InitPayload) (context.Context, *transport.InitPayload, error) {
 		return m.AuthenticateConnectionParams(ctx, payload), nil, nil
