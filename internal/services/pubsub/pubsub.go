@@ -83,12 +83,13 @@ func (ps *PubSub) Unsubscribe(sub *Subscriber) {
 
 // Publish sends a message to all subscribers of a topic.
 // If filter is non-empty, only sends to subscribers with matching filter or empty filter.
+// The read lock is held during the sends, so Unsubscribe cannot close a channel
+// in the middle of a publish. The sends never wait, so the lock is held briefly.
 func (ps *PubSub) Publish(topic Topic, filter string, message interface{}) {
 	ps.mu.RLock()
-	subs := ps.subscribers[topic]
-	ps.mu.RUnlock()
+	defer ps.mu.RUnlock()
 
-	for _, sub := range subs {
+	for _, sub := range ps.subscribers[topic] {
 		// Send if no filter or filters match
 		if sub.Filter == "" || filter == "" || sub.Filter == filter {
 			select {
@@ -102,12 +103,12 @@ func (ps *PubSub) Publish(topic Topic, filter string, message interface{}) {
 }
 
 // PublishAll sends a message to all subscribers of a topic regardless of filter.
+// Like Publish, it holds the read lock during the sends.
 func (ps *PubSub) PublishAll(topic Topic, message interface{}) {
 	ps.mu.RLock()
-	subs := ps.subscribers[topic]
-	ps.mu.RUnlock()
+	defer ps.mu.RUnlock()
 
-	for _, sub := range subs {
+	for _, sub := range ps.subscribers[topic] {
 		select {
 		case sub.Channel <- message:
 			// Message sent
