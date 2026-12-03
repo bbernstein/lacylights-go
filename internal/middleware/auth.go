@@ -427,18 +427,22 @@ func IsAuthenticated(ctx context.Context) bool {
 // IsDirectLoopback reports whether the request came straight from a program on
 // this host (see isDirectLoopbackRequest). It is not an identity:
 // IsAuthenticated ignores it. It is always false when auth is disabled, because
-// Authenticate records it only when auth is enabled.
+// Authenticate then returns before it records anything.
 func IsDirectLoopback(ctx context.Context) bool {
 	direct, _ := ctx.Value(contextKeyDirectLoopback).(bool)
 	return direct
 }
 
-// isDirectLoopbackRequest reports whether r comes from a loopback address and
-// has none of indirectRequestHeaders. The address alone is not enough: nginx
-// and Caddy run on the same host and forward everyone's requests from loopback,
-// but they add these headers, and browsers add Origin to every POST and
-// WebSocket upgrade. Only a local script has neither. A header counts even when
-// its value is empty.
+// isDirectLoopbackRequest reports whether r looks like it comes straight from a
+// program on this host: a loopback address, and none of indirectRequestHeaders.
+// The address alone is not enough, because nginx and Caddy run on the same host
+// and forward everyone's requests from loopback. The LacyLights proxy setups add
+// these headers, and browsers add Origin to every POST and WebSocket upgrade. A
+// header counts even when its value is empty.
+//
+// This is weaker than an identity. It has two limits: a proxy on the same host
+// must add at least one of these headers, and a browser on this host sends no
+// Origin on a same-origin GET. Use it only for fields that are safe with both.
 func isDirectLoopbackRequest(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

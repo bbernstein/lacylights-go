@@ -86,3 +86,19 @@ func TestAuthenticate_MarksDirectLoopback(t *testing.T) {
 		})
 	}
 }
+
+// An IPv4 address written in IPv6 form is still loopback, or still remote.
+func TestIsDirectLoopbackRequest_IPv4MappedIPv6(t *testing.T) {
+	for remoteAddr, want := range map[string]bool{
+		"[::ffff:127.0.0.1]:5000": true,
+		"[::ffff:10.0.0.7]:5000":  false,
+	} {
+		t.Run(remoteAddr, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/graphql", nil)
+			req.RemoteAddr = remoteAddr
+			if got := isDirectLoopbackRequest(req); got != want {
+				t.Errorf("isDirectLoopbackRequest() = %v, want %v", got, want)
+			}
+		})
+	}
+}
