@@ -66,9 +66,9 @@ type ForeignKeyReport struct {
 //   - rpi: on a standard Pi the updater keeps all of them, on v0.2.20 too. The
 //     backend runs in /opt/lacylights/backend, with the database in
 //     backend/prisma, and a backend update deletes only
-//     /opt/lacylights/repos/lacylights-go. A database inside that folder is
-//     not a standard setup: there, v0.2.20 keeps -wal and -shm but not
-//     backups or -journal, and releases after v0.2.20 keep all of them
+//     /opt/lacylights/repos/lacylights-go. A lacylights.db directly in that
+//     folder is not a standard setup: there, v0.2.20 keeps -wal and -shm but
+//     not backups or -journal, and releases after v0.2.20 keep all of them
 //     (lacylights-rpi#76).
 //   - mac app: v1.4.0 and later keep all of them (lacylights-mac#54).
 //     Installed mac apps older than that keep none of them. The mac app does
@@ -80,12 +80,13 @@ type ForeignKeyReport struct {
 // release with this code), and, before the go release after that (the first
 // newer release whose install can delete the backups), to have the frontend
 // show users of older mac apps an "update the mac app first" banner
-// (lacylights-fe#223). The banner does not cover everyone: it cannot help a
-// user who switches from v0.7.0 back to an older go version before it ships,
-// or who installs that frontend and the next go release in one step. It also
-// comes too late for a user whose v0.6.0 server was force-killed mid-write and
-// who then installs v0.7.0 with mac v1.3.7: that install deletes a leftover
-// -journal file before v0.7.0 opens the database.
+// (lacylights-fe#223). The banner does not cover everyone. For example, it
+// cannot help a user who switches from v0.7.0 back to an older go version
+// before it ships, or who installs that frontend and the next go release in
+// one step. It also comes too late for a user whose v0.6.0 or older server was
+// force-killed mid-write and who then installs v0.7.0 with a mac app older
+// than v1.4.0: that install deletes a leftover -journal file before v0.7.0
+// opens the database.
 const BackupDirName = "backups"
 
 // KeepBackups is how many pre-enforcement backups of one database are kept.
