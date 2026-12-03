@@ -132,8 +132,9 @@ nothing. The code is in `internal/graphql/resolvers/auth_gate.go`. `newGraphQLSe
   `UserGroup.members`, `UserGroup.projects` and `UserGroup.devices`.
 - **Limits of the direct-loopback check**: it is weaker than an identity. A reverse proxy on the same
   host must add at least one of the headers in `indirectRequestHeaders` (the LacyLights nginx and Caddy
-  setups do). A browser on the host sends no `Origin` on a same-origin GET. Add a field to
-  `directLoopbackRootFields` only if it is safe with both limits.
+  setups do). A browser on the host sends no `Origin` on many GET requests, such as same-origin
+  requests and page loads, even ones another site starts. Add a field to `directLoopbackRootFields`
+  only if it is safe with both limits.
 - **New root fields** are denied to unauthenticated callers until they are added to one of the two
   lists. `TestAuthGate_EveryRootFieldIsClassified` fails until each new field also has a line in
   `internal/graphql/resolvers/testdata/auth_gate_root_fields.txt`, normally `authenticated`. Open a

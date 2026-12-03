@@ -442,7 +442,8 @@ func IsDirectLoopback(ctx context.Context) bool {
 //
 // This is weaker than an identity. It has two limits: a proxy on the same host
 // must add at least one of these headers, and a browser on this host sends no
-// Origin on a same-origin GET. Use it only for fields that are safe with both.
+// Origin on many GET requests, such as same-origin requests and page loads, even
+// ones another site starts. Use it only for fields that are safe with both.
 func isDirectLoopbackRequest(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
