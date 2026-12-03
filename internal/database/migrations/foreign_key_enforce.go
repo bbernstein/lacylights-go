@@ -58,16 +58,28 @@ type ForeignKeyReport struct {
 // database copies (password hashes, tokens), so it is git-ignored and created
 // 0700.
 //
-// Platform updaters must keep this folder, and the database's -wal and -shm
-// files, when they replace the backend. The rpi updater does
-// (lacylights-rpi#76). The mac app does from v1.4.0 on (lacylights-mac#54);
-// installed mac apps older than that keep none of them. The mac app does not
-// bundle this server: whatever its own version, it downloads each new go
-// release, so a fixed mac release protects only the users who install it.
-// The mitigation is to release mac v1.4.0 before go v0.7.0 (the first release
-// with this code), and, before the go release after that (the first update
-// that can delete these files), to have the frontend show users of older mac
-// apps an "update the mac app first" banner (lacylights-fe#223).
+// Platform updaters must keep this folder, and the database's -wal, -shm and
+// -journal files, when they replace the backend. (A v0.6.0 or older server
+// that is killed mid-write can leave a -journal file, which SQLite needs to
+// repair the database.)
+//
+//   - rpi: releases after v0.2.20 keep all of them (lacylights-rpi#76).
+//     v0.2.20 keeps -wal and -shm, but not this folder or -journal, so a Pi
+//     needs a newer rpi release before it replaces go v0.7.0 with any other
+//     go version.
+//   - mac app: v1.4.0 and later keep all of them (lacylights-mac#54).
+//     Installed mac apps older than that keep none of them. The mac app does
+//     not bundle this server: whatever its own version, it downloads each new
+//     go release, so a fixed mac release protects only the users who install
+//     it.
+//
+// The mitigation for mac is to release mac v1.4.0 before go v0.7.0 (the first
+// release with this code), and, before the go release after that (the first
+// newer release whose install can delete the backups), to have the frontend
+// show users of older mac apps an "update the mac app first" banner
+// (lacylights-fe#223). The banner does not cover everyone: it cannot help a
+// user who switches from v0.7.0 back to an older go version before it ships,
+// or who installs that frontend and the next go release in one step.
 const BackupDirName = "backups"
 
 // KeepBackups is how many pre-enforcement backups of one database are kept.
