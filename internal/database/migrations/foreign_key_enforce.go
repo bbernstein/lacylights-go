@@ -56,10 +56,37 @@ type ForeignKeyReport struct {
 // BackupDirName is the folder, in the directory that holds the database
 // file, where the pre-enforcement backups are written. The folder holds full
 // database copies (password hashes, tokens), so it is git-ignored and created
-// 0700. Platform updaters must preserve it across updates: rpi does
-// (lacylights-rpi#76), and the mac updater does from lacylights-mac#54 on
-// (lacylights-mac#56). A mac release that includes that fix must ship
-// before, or with, the first mac release that bundles this code.
+// 0700.
+//
+// Platform updaters must keep this folder, and the database's -wal, -shm and
+// -journal files, when they replace the backend. (A v0.6.0 or older server
+// that is killed mid-write can leave a -journal file, which SQLite needs to
+// repair the database.)
+//
+//   - rpi: on a standard Pi the updater keeps all of them, on v0.2.20 too. The
+//     backend runs in /opt/lacylights/backend, with the database in
+//     backend/prisma, and a backend update deletes only
+//     /opt/lacylights/repos/lacylights-go. A lacylights.db directly in that
+//     folder is not a standard setup: there, v0.2.20 keeps -wal and -shm but
+//     not backups or -journal, and releases after v0.2.20 keep all of them
+//     (lacylights-rpi#76).
+//   - mac app: v1.4.0 and later keep all of them (lacylights-mac#54).
+//     Installed mac apps older than that keep none of them. The mac app does
+//     not bundle this server: whatever its own version, it downloads each new
+//     go release, so a fixed mac release protects only the users who install
+//     it.
+//
+// The mitigation for mac is to release mac v1.4.0 before go v0.7.0 (the first
+// release with this code), and, before the go release after that (the first
+// newer release whose install can delete the backups), to have the frontend
+// show users of older mac apps an "update the mac app first" banner
+// (lacylights-fe#223). The banner does not cover everyone. For example, it
+// cannot help a user who switches from v0.7.0 back to an older go version
+// before it ships, or who installs that frontend and the next go release in
+// one step. It also comes too late for a user whose v0.6.0 or older server was
+// force-killed mid-write and who then installs v0.7.0 with a mac app older
+// than v1.4.0: that install deletes a leftover -journal file before v0.7.0
+// opens the database.
 const BackupDirName = "backups"
 
 // KeepBackups is how many pre-enforcement backups of one database are kept.

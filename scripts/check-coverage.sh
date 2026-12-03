@@ -26,6 +26,7 @@ get_threshold() {
         "internal/services/export") echo 88 ;;  # Integration tests provide good coverage
         "internal/services/export_tables") echo 85 ;;  # CSV/XLSX data export tables and writers
         "internal/database/repositories") echo 88 ;;  # Integration tests, error handling branches require mocking
+        "internal/database/migrations") echo 87 ;;  # Schema, FK enforcement and data-repair migrations
         "internal/database") echo 86 ;;  # Connect/Close functions
         "internal/services/import") echo 83 ;;  # Integration tests provide good coverage
         "internal/services/playback") echo 82 ;;  # Integration tests, handleFollowTime via timers
