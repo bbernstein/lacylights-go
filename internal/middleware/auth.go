@@ -4,6 +4,7 @@ package middleware
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -38,7 +39,23 @@ const (
 	// contextKeyRemoteAddr carries the request's RemoteAddr so a WebSocket
 	// connection_init can record the client's address on its device.
 	contextKeyRemoteAddr ContextKey = "lacylights:auth:remoteAddr"
+
+	// contextKeyDirectLoopback records whether the request came straight from a
+	// program on this host. See isDirectLoopbackRequest.
+	contextKeyDirectLoopback ContextKey = "lacylights:auth:directLoopback"
 )
+
+// indirectRequestHeaders are the headers that show a request did not come
+// straight from a local script: proxies add the first six, browsers add Origin.
+var indirectRequestHeaders = []string{
+	"X-Forwarded-For",
+	"X-Real-IP",
+	"X-Forwarded-Proto",
+	"X-Forwarded-Host",
+	"Forwarded",
+	"Via",
+	"Origin",
+}
 
 // UserGroupMembership represents a user's or device's membership in a group.
 type UserGroupMembership struct {
@@ -74,7 +91,9 @@ func NewAuthMiddlewareWithDB(authService *auth.Service, db *gorm.DB) *AuthMiddle
 //   - Then checks for device fingerprint (X-Device-Fingerprint header)
 //   - When both are present, JWT provides user identity and device context is also set
 //   - If only device is approved, uses device identity as fallback
-//   - If no valid auth, passes through without context (resolvers check)
+//   - If no valid auth, passes through without context. The GraphQL auth gate
+//     then decides what may run (see resolvers.AuthGate), and the resolvers
+//     still make their own access checks.
 //
 // It also runs on the HTTP upgrade request of a GraphQL WebSocket connection,
 // so a cookie or header sent with the upgrade authenticates the connection;
@@ -96,6 +115,7 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 		// Remember the client address so a WebSocket connection_init on this
 		// (upgrade) request can record it as the device's last IP address.
 		ctx := context.WithValue(r.Context(), contextKeyRemoteAddr, r.RemoteAddr)
+		ctx = context.WithValue(ctx, contextKeyDirectLoopback, isDirectLoopbackRequest(r))
 		ctx = m.authenticateCredentials(ctx, token, r.Header.Get("X-Device-Fingerprint"), r.RemoteAddr)
 
 		// Continue with enriched context
@@ -108,7 +128,8 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 // "connectionParams" browser clients use in place of HTTP headers, which they
 // cannot set on a WebSocket upgrade). It never rejects a connection: like
 // Authenticate, a missing or invalid credential leaves the context
-// unauthenticated and the resolvers decide.
+// unauthenticated. For each operation, the GraphQL auth gate then decides what
+// may run, and the resolvers still make their own access checks.
 func (m *AuthMiddleware) WebsocketInitFunc() transport.WebsocketInitFunc {
 	return func(ctx context.Context, payload transport.InitPayload) (context.Context, *transport.InitPayload, error) {
 		return m.AuthenticateConnectionParams(ctx, payload), nil, nil
@@ -404,6 +425,43 @@ func GetUserRoleFromContext(ctx context.Context) string {
 // IsAuthenticated checks if the request is authenticated (either by session or device).
 func IsAuthenticated(ctx context.Context) bool {
 	return GetSessionFromContext(ctx) != nil || GetDeviceFromContext(ctx) != nil
+}
+
+// IsDirectLoopback reports whether the request came straight from a program on
+// this host (see isDirectLoopbackRequest). It is not an identity:
+// IsAuthenticated ignores it. It is always false when auth is disabled, because
+// Authenticate then returns before it records anything.
+func IsDirectLoopback(ctx context.Context) bool {
+	direct, _ := ctx.Value(contextKeyDirectLoopback).(bool)
+	return direct
+}
+
+// isDirectLoopbackRequest reports whether r looks like it comes straight from a
+// program on this host: a loopback address, and none of indirectRequestHeaders.
+// The address alone is not enough, because nginx and Caddy run on the same host
+// and forward everyone's requests from loopback. The LacyLights proxy setups add
+// these headers, and browsers add Origin to every POST and WebSocket upgrade. A
+// header counts even when its value is empty.
+//
+// This is weaker than an identity. It has two limits: a proxy on the same host
+// must add at least one of these headers, and a browser on this host sends no
+// Origin on many GET requests, such as same-origin requests and page loads, even
+// ones another site starts. Use it only for fields that are safe with both.
+func isDirectLoopbackRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	// ParseIP returns nil for a host that is not an IP; IsLoopback is then false.
+	if !net.ParseIP(host).IsLoopback() {
+		return false
+	}
+	for _, name := range indirectRequestHeaders {
+		if len(r.Header.Values(name)) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // IsAdmin checks if the authenticated user/device is an admin.

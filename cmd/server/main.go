@@ -235,23 +235,7 @@ func main() {
 	resolver.SetExportLimits(exportLimitsFromConfig(cfg))
 
 	// Create GraphQL server
-	srv := handler.New(generated.NewExecutableSchema(generated.Config{
-		Resolvers: resolver,
-	}))
-
-	// Configure transport handlers
-	srv.AddTransport(newWebsocketTransport(wsInit))
-	srv.AddTransport(transport.Options{})
-	srv.AddTransport(transport.GET{})
-	srv.AddTransport(transport.POST{})
-	srv.AddTransport(transport.MultipartForm{})
-
-	// Configure extensions
-	srv.SetQueryCache(lru.New[*ast.QueryDocument](1000))
-	srv.Use(extension.Introspection{})
-	srv.Use(extension.AutomaticPersistedQuery{
-		Cache: lru.New[string](100),
-	})
+	srv := newGraphQLServer(resolver, wsInit)
 
 	// Routes
 	router.Get("/health", healthCheckHandler)
@@ -365,6 +349,35 @@ func loadOFLThenRepairOrphans(ctx context.Context, db *gorm.DB, loader oflFirstR
 	} else if !rep.IsZero() {
 		log.Printf("Orphan fixture definition repair: %+v", rep)
 	}
+}
+
+// newGraphQLServer builds the GraphQL server that main serves at /graphql.
+// wsInit authenticates WebSocket connections; it is nil when auth is disabled.
+//
+// The auth gate is always installed. With auth enabled it refuses every root
+// field that needs an identity when the caller has none; with auth disabled it
+// does nothing.
+func newGraphQLServer(resolver *resolvers.Resolver, wsInit transport.WebsocketInitFunc) *handler.Server {
+	srv := handler.New(generated.NewExecutableSchema(generated.Config{
+		Resolvers: resolver,
+	}))
+
+	// Configure transport handlers
+	srv.AddTransport(newWebsocketTransport(wsInit))
+	srv.AddTransport(transport.Options{})
+	srv.AddTransport(transport.GET{})
+	srv.AddTransport(transport.POST{})
+	srv.AddTransport(transport.MultipartForm{})
+
+	// Configure extensions
+	srv.SetQueryCache(lru.New[*ast.QueryDocument](1000))
+	srv.Use(extension.Introspection{})
+	srv.Use(extension.AutomaticPersistedQuery{
+		Cache: lru.New[string](100),
+	})
+	srv.Use(resolver.AuthGate())
+
+	return srv
 }
 
 // newWebsocketTransport builds the GraphQL WebSocket transport used for

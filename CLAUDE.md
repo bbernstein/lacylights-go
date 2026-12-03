@@ -115,6 +115,35 @@ The GraphQL schema at `internal/graphql/schema/schema.graphql` is the **source o
 - Log internal errors with context
 - Use `fmt.Errorf("context: %w", err)` for error wrapping
 
+### Authentication Gate
+When auth is on, `AuthGate` denies every GraphQL root field by default. When auth is off, it does
+nothing. The code is in `internal/graphql/resolvers/auth_gate.go`. `newGraphQLServer` in
+`cmd/server/main.go` installs it.
+- **Rule**: a root field of `Query`, `Mutation` or `Subscription` runs only if one of these is true.
+  Otherwise it returns `ErrNotAuthenticated` (`not authenticated`) and the resolver does not run.
+  1. The caller has an identity: a JWT session or an approved device (`middleware.IsAuthenticated`).
+  2. The field is in `preAuthRootFields`. Clients call these before login.
+  3. The field is in `directLoopbackRootFields` and the request comes straight from a program on this
+     host (`middleware.IsDirectLoopback`: a loopback remote IP, and no proxy or `Origin` headers).
+     The Raspberry Pi's Wi-Fi recovery and health scripts need this.
+  4. The name starts with `__`. Introspection stays open because the schema is public.
+- **Lists**: `preAuthRootFields` and `directLoopbackRootFields` are maps in `auth_gate.go`. A third
+  map there, `authOnlyNestedFields`, names the nested fields that also need an identity:
+  `UserGroup.members`, `UserGroup.projects` and `UserGroup.devices`.
+- **Limits of the direct-loopback check**: it is weaker than an identity. A reverse proxy on the same
+  host must add at least one of the headers in `indirectRequestHeaders` (the LacyLights nginx and Caddy
+  setups do). A browser on the host sends no `Origin` on many GET requests, such as same-origin
+  requests and page loads, even ones another site starts. Add a field to `directLoopbackRootFields`
+  only if it is safe with both limits.
+- **New root fields** are denied to unauthenticated callers until they are added to one of the two
+  lists. `TestAuthGate_EveryRootFieldIsClassified` fails until each new field also has a line in
+  `internal/graphql/resolvers/testdata/auth_gate_root_fields.txt`, normally `authenticated`. Open a
+  field only if a client needs it before login, and then change the map and that line together.
+- **Resolvers still do their own access checks** (project, group, admin). The gate replaces none of them.
+- **Why a `FieldInterceptor`** and not `AroundRootFields`: gqlgen's generated `_Subscription` never
+  calls root-field interceptors, so subscriptions would not be checked. The gate matches the schema
+  field name, never the alias.
+
 ### Fade Engine
 The fade engine (`internal/services/fade/`) handles smooth DMX transitions:
 - Supports per-channel fade behavior (fade vs. snap)
@@ -261,7 +290,7 @@ The fade engine (`internal/services/fade/`) handles smooth DMX transitions:
 | `OFL_IMPORT_ENABLED` | `true` | Auto-import OFL fixtures on startup |
 | `OFL_CACHE_PATH` | `./.ofl-cache` | Path to the OFL fixture cache directory |
 | `NON_INTERACTIVE` | `false` | Disable interactive prompts (CI/Docker) |
-| `AUTH_ENABLED` | `false` | Enable authentication (default: false for easy onboarding) |
+| `AUTH_ENABLED` | `false` | Enable authentication (default: false for easy onboarding); when true, GraphQL root fields require authentication except a short pre-auth list |
 | `DEFAULT_ADMIN_EMAIL` | `admin@lacylights.local` | Default admin email (used when auth first enabled) |
 | `DEFAULT_ADMIN_PASSWORD` | (required when AUTH_ENABLED) | Default admin password |
 | `JWT_SECRET` | (auto-generated) | Secret key for signing JWTs |
