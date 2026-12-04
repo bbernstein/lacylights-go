@@ -4475,6 +4475,11 @@ func (r *mutationResolver) UpdateSetting(ctx context.Context, input generated.Up
 
 // UpdateFadeUpdateRate is the resolver for the updateFadeUpdateRate field.
 func (r *mutationResolver) UpdateFadeUpdateRate(ctx context.Context, rateHz int) (bool, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return false, err
+	}
+
 	// Validate the rate
 	if rateHz < 1 || rateHz > 240 {
 		return false, fmt.Errorf("fade update rate must be between 1 and 240 Hz")
@@ -4499,12 +4504,18 @@ func (r *mutationResolver) UpdateFadeUpdateRate(ctx context.Context, rateHz int)
 // When enabling, restores ArtNet transmission with the saved broadcast address.
 // When the server runs with ARTNET_ENABLED=false (hard off), enabling returns
 // dmx.ErrArtNetHardOff and changes nothing; disabling still works.
+// Admin only when auth is enabled.
 //
 // Note on fade behavior:
 // - With fadeTime > 0: Uses FadeEngine.FadeToBlack() for a gradual, smooth transition
 // - Without fadeTime: Uses DMXService.FadeToBlack() for an instant blackout
 // The mutation returns immediately; fade completion happens asynchronously.
 func (r *mutationResolver) SetArtNetEnabled(ctx context.Context, enabled bool, fadeTime *float64) (*generated.ArtNetStatus, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
+
 	// Validate fadeTime if provided
 	if fadeTime != nil && (*fadeTime < 0 || *fadeTime > 60) {
 		return nil, fmt.Errorf("fadeTime must be between 0 and 60 seconds")
