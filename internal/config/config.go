@@ -48,20 +48,21 @@ type Config struct {
 	OFLCachePath     string // Path to cache downloaded OFL data
 
 	// Authentication configuration
-	AuthEnabled          bool          // Enable authentication (default: false for easy onboarding)
-	JWTSecret            string        // Secret key for signing JWTs (auto-generated if empty)
-	JWTIssuer            string        // JWT issuer claim
-	JWTAccessTokenTTL    time.Duration // Access token lifetime (default: 15m)
-	JWTRefreshTokenTTL   time.Duration // Refresh token lifetime (default: 7d)
-	SessionDurationHours int           // Session duration in hours (default: 24)
-	PasswordMinLength    int           // Minimum password length (default: 8)
-	DeviceAuthEnabled    bool          // Enable device-based authentication
-	DefaultAdminEmail    string        // Default admin email (for initial setup)
-	DefaultAdminPassword string        // Default admin password (for initial setup)
-	AppleClientID        string        // Apple Sign-In client ID (bundle ID)
-	AppleTeamID          string        // Apple Sign-In team ID
-	AppleKeyID           string        // Apple Sign-In key ID
-	ApplePrivateKeyPath  string        // Path to Apple Sign-In private key (.p8)
+	AuthEnabled           bool          // Enable authentication (default: false for easy onboarding)
+	JWTSecret             string        // Secret key for signing JWTs (auto-generated if empty)
+	JWTIssuer             string        // JWT issuer claim
+	JWTAccessTokenTTL     time.Duration // Access token lifetime (default: 15m)
+	JWTRefreshTokenTTL    time.Duration // Refresh token lifetime (default: 7d)
+	SessionDurationHours  int           // Session duration in hours (default: 24)
+	PasswordMinLength     int           // Minimum password length (default: 8)
+	DeviceAuthEnabled     bool          // Enable device-based authentication
+	AuthAllowRegistration bool          // AUTH_ALLOW_REGISTRATION: anyone may create an account with Mutation.register (default true; an unrecognized value means false)
+	DefaultAdminEmail     string        // Default admin email (for initial setup)
+	DefaultAdminPassword  string        // Default admin password (for initial setup)
+	AppleClientID         string        // Apple Sign-In client ID (bundle ID)
+	AppleTeamID           string        // Apple Sign-In team ID
+	AppleKeyID            string        // Apple Sign-In key ID
+	ApplePrivateKeyPath   string        // Path to Apple Sign-In private key (.p8)
 
 	// Export limits. These are opt-in: LacyLights is mainly used in-house,
 	// where large projects must always export, so 0 (the default, also used
@@ -117,20 +118,21 @@ func Load() *Config {
 		OFLCachePath:     getEnv("OFL_CACHE_PATH", "./.ofl-cache"),
 
 		// Authentication
-		AuthEnabled:          getEnvBool("AUTH_ENABLED", false),
-		JWTSecret:            getEnv("JWT_SECRET", ""), // Auto-generated on first run if empty
-		JWTIssuer:            getEnv("JWT_ISSUER", "lacylights"),
-		JWTAccessTokenTTL:    getEnvDuration("JWT_ACCESS_TTL", 15*time.Minute),
-		JWTRefreshTokenTTL:   getEnvDuration("JWT_REFRESH_TTL", 168*time.Hour), // 7 days
-		SessionDurationHours: getEnvInt("SESSION_DURATION_HOURS", 24),
-		PasswordMinLength:    getEnvInt("PASSWORD_MIN_LENGTH", 8),
-		DeviceAuthEnabled:    getEnvBool("DEVICE_AUTH_ENABLED", true),
-		DefaultAdminEmail:    getEnv("DEFAULT_ADMIN_EMAIL", "admin@lacylights.local"),
-		DefaultAdminPassword: getEnv("DEFAULT_ADMIN_PASSWORD", ""),
-		AppleClientID:        getEnv("APPLE_CLIENT_ID", ""),
-		AppleTeamID:          getEnv("APPLE_TEAM_ID", ""),
-		AppleKeyID:           getEnv("APPLE_KEY_ID", ""),
-		ApplePrivateKeyPath:  getEnv("APPLE_PRIVATE_KEY_PATH", ""),
+		AuthEnabled:           getEnvBool("AUTH_ENABLED", false),
+		JWTSecret:             getEnv("JWT_SECRET", ""), // Auto-generated on first run if empty
+		JWTIssuer:             getEnv("JWT_ISSUER", "lacylights"),
+		JWTAccessTokenTTL:     getEnvDuration("JWT_ACCESS_TTL", 15*time.Minute),
+		JWTRefreshTokenTTL:    getEnvDuration("JWT_REFRESH_TTL", 168*time.Hour), // 7 days
+		SessionDurationHours:  getEnvInt("SESSION_DURATION_HOURS", 24),
+		PasswordMinLength:     getEnvInt("PASSWORD_MIN_LENGTH", 8),
+		DeviceAuthEnabled:     getEnvBool("DEVICE_AUTH_ENABLED", true),
+		AuthAllowRegistration: getEnvBoolFailClosed("AUTH_ALLOW_REGISTRATION", true),
+		DefaultAdminEmail:     getEnv("DEFAULT_ADMIN_EMAIL", "admin@lacylights.local"),
+		DefaultAdminPassword:  getEnv("DEFAULT_ADMIN_PASSWORD", ""),
+		AppleClientID:         getEnv("APPLE_CLIENT_ID", ""),
+		AppleTeamID:           getEnv("APPLE_TEAM_ID", ""),
+		AppleKeyID:            getEnv("APPLE_KEY_ID", ""),
+		ApplePrivateKeyPath:   getEnv("APPLE_PRIVATE_KEY_PATH", ""),
 
 		// Export limits (opt-in; 0 = unlimited / built-in default)
 		ExportMaxRows:                     getEnvLimit("EXPORT_MAX_ROWS"),
@@ -197,6 +199,24 @@ func getEnvBool(key string, defaultValue bool) bool {
 		}
 	}
 	return defaultValue
+}
+
+// getEnvBoolFailClosed reads a boolean switch that guards access, such as
+// whether anyone may sign up. Unset or empty means defaultValue. A value
+// strconv.ParseBool accepts is used as given. Any other value (a typo such
+// as "no" or "off") means false and logs a warning: a switch that guards
+// access must not turn itself on from a typo, so an operator who meant
+// "off" never ends up with it on.
+func getEnvBoolFailClosed(key string, defaultValue bool) bool {
+	value, ok := os.LookupEnv(key)
+	if !ok || value == "" {
+		return defaultValue
+	}
+	if boolVal, err := strconv.ParseBool(value); err == nil {
+		return boolVal
+	}
+	log.Printf("Warning: %s=%q is not true or false; treating it as false", key, value)
+	return false
 }
 
 // getEnvDuration returns the duration value of an environment variable or a default value.
