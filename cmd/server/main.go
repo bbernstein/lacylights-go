@@ -85,14 +85,7 @@ func main() {
 	// so the admin user exists when assigning orphaned projects.
 
 	// Create and initialize DMX service
-	dmxService := dmx.NewService(dmx.Config{
-		Enabled:          cfg.ArtNetEnabled,
-		BroadcastAddr:    cfg.ArtNetBroadcast,
-		Port:             cfg.ArtNetPort,
-		RefreshRateHz:    cfg.DMXRefreshRate,
-		IdleRateHz:       cfg.DMXIdleRate,
-		HighRateDuration: cfg.DMXHighRateDuration,
-	})
+	dmxService := dmx.NewService(newDMXConfig(cfg))
 	if err := dmxService.Initialize(); err != nil {
 		log.Printf("Warning: DMX service initialization failed: %v", err)
 		// Continue anyway - DMX may be disabled or broadcast address unavailable
@@ -101,26 +94,9 @@ func main() {
 	// Check ArtNet settings from database
 	settingRepo := repositories.NewSettingRepository(db)
 
-	// First check if ArtNet was disabled (blackout mode) before shutdown
-	// We check this BEFORE loading broadcast address to avoid brief transmission on startup
-	artnetDisabled := false
-	if savedEnabled, err := settingRepo.FindByKey(context.Background(), "artnet_enabled"); err == nil && savedEnabled != nil && savedEnabled.Value == "false" {
-		artnetDisabled = true
-		log.Printf("🔌 Art-Net will start disabled based on saved setting (blackout mode)")
-	}
-
-	// Load saved broadcast address from database (only if ArtNet is not disabled)
-	if !artnetDisabled {
-		if savedAddr, err := settingRepo.FindByKey(context.Background(), "artnet_broadcast_address"); err == nil && savedAddr != nil && savedAddr.Value != "" {
-			log.Printf("📡 Loading saved Art-Net broadcast address: %s", savedAddr.Value)
-			if err := dmxService.ReloadBroadcastAddress(savedAddr.Value); err != nil {
-				log.Printf("Warning: failed to load saved broadcast address: %v", err)
-			}
-		}
-	} else {
-		// Disable ArtNet now that DMX service is initialized
-		dmxService.DisableArtNet()
-	}
+	// Apply saved Art-Net settings. With ARTNET_ENABLED=false the saved
+	// broadcast address is ignored and output stays off.
+	applySavedArtNetSettings(context.Background(), cfg.ArtNetEnabled, settingRepo, dmxService)
 
 	// Create fade engine with configured update rate (or saved rate from database)
 	fadeUpdateRate := cfg.FadeUpdateRateHz

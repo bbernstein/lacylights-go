@@ -2,6 +2,7 @@
 package dmx
 
 import (
+	"errors"
 	"log"
 	"net"
 	"os"
@@ -18,6 +19,10 @@ const (
 	// MaxUniverses is the maximum number of supported universes.
 	MaxUniverses = 4
 )
+
+// ErrArtNetHardOff is returned when something asks to turn Art-Net output on
+// while the server runs with ARTNET_ENABLED=false (hard-off mode).
+var ErrArtNetHardOff = errors.New("Art-Net output is turned off by the server setting ARTNET_ENABLED=false")
 
 // Service manages DMX channel values and Art-Net output.
 type Service struct {
@@ -72,6 +77,11 @@ type Service struct {
 	// Retry configuration (for testability)
 	retryInterval time.Duration
 	maxRetries    int
+
+	// hardOff is true when the server runs with ARTNET_ENABLED=false.
+	// Output can then never be turned on. It is set once in NewService and
+	// never changed, so it is safe to read without holding mu.
+	hardOff bool
 }
 
 // Config holds DMX service configuration.
@@ -85,6 +95,11 @@ type Config struct {
 	// Retry configuration for network connection attempts
 	RetryInterval time.Duration // How often to retry (default: 5s)
 	MaxRetries    int           // Maximum retry attempts (default: 60)
+	// HardOff is set when ARTNET_ENABLED=false. While the server runs, Art-Net
+	// output can never be turned on: loading a broadcast address only stores
+	// it, and the retry loop never connects. This is separate from Enabled,
+	// which is only the state output starts in.
+	HardOff bool
 }
 
 // Default retry configuration
@@ -113,6 +128,7 @@ func ConfigFromEnv() Config {
 
 	if enabled := os.Getenv("ARTNET_ENABLED"); enabled == "false" {
 		cfg.Enabled = false
+		cfg.HardOff = true
 	}
 
 	if addr := os.Getenv("ARTNET_BROADCAST"); addr != "" {
@@ -178,7 +194,8 @@ func NewService(cfg Config) *Service {
 		universes:        make(map[int][]byte),
 		channelOverrides: make(map[string]byte),
 		dirtyUniverses:   make(map[int]bool),
-		enabled:          cfg.Enabled,
+		enabled:          cfg.Enabled && !cfg.HardOff,
+		hardOff:          cfg.HardOff,
 		broadcastAddr:    cfg.BroadcastAddr,
 		port:             port,
 		refreshRateHz:    refreshRate,
@@ -642,11 +659,21 @@ func (s *Service) ClearActiveLook() {
 
 // IsEnabled returns whether DMX output is enabled.
 func (s *Service) IsEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.enabled
+}
+
+// IsHardOff reports whether the server runs with ARTNET_ENABLED=false, so
+// Art-Net output can never be turned on.
+func (s *Service) IsHardOff() bool {
+	return s.hardOff
 }
 
 // GetBroadcastAddress returns the Art-Net broadcast address.
 func (s *Service) GetBroadcastAddress() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.broadcastAddr
 }
 
@@ -717,6 +744,9 @@ func (s *Service) Stop() {
 // If Art-Net was disabled, this will enable it.
 // If the connection fails (e.g., network not ready), it starts a background
 // retry loop that will keep trying until successful.
+// In hard-off mode (ARTNET_ENABLED=false) it only stores the address so it
+// can be shown, and returns nil: it does not connect, does not start a retry
+// loop and never turns output on.
 func (s *Service) ReloadBroadcastAddress(newAddress string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -727,6 +757,14 @@ func (s *Service) ReloadBroadcastAddress(newAddress string) error {
 // reloadBroadcastAddressLocked performs the actual reload (must hold mutex).
 // Returns nil on success, error on failure.
 func (s *Service) reloadBroadcastAddressLocked(newAddress string) error {
+	if s.hardOff {
+		s.stopRetryLoopLocked()
+		s.broadcastAddr = newAddress
+		s.pendingBroadcastAddr = ""
+		log.Printf("📡 Art-Net broadcast address set to %s; output stays off because ARTNET_ENABLED=false", newAddress)
+		return nil
+	}
+
 	wasEnabled := s.enabled
 	log.Printf("🔄 Reloading Art-Net broadcast address from %s to %s (was enabled: %v)", s.broadcastAddr, newAddress, wasEnabled)
 
@@ -834,6 +872,15 @@ func (s *Service) retryLoop() {
 		case <-ticker.C:
 			retryCount++
 			s.mu.Lock()
+
+			// In hard-off mode output can never be turned on, so stop without connecting.
+			if s.hardOff {
+				s.retryInProgress = false
+				s.pendingBroadcastAddr = ""
+				s.mu.Unlock()
+				log.Printf("🛑 Art-Net network retry loop stopped: output is off because ARTNET_ENABLED=false")
+				return
+			}
 
 			// Check if we should still retry
 			if !s.retryInProgress {
