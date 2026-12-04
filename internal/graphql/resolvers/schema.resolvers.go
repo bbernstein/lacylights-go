@@ -18,6 +18,7 @@ import (
 	"github.com/bbernstein/lacylights-go/internal/database/repositories"
 	"github.com/bbernstein/lacylights-go/internal/graphql/generated"
 	"github.com/bbernstein/lacylights-go/internal/middleware"
+	"github.com/bbernstein/lacylights-go/internal/services/dmx"
 	importservice "github.com/bbernstein/lacylights-go/internal/services/import"
 	importeos "github.com/bbernstein/lacylights-go/internal/services/import_eos"
 	"github.com/bbernstein/lacylights-go/internal/services/modulator"
@@ -4459,7 +4460,9 @@ func (r *mutationResolver) UpdateSetting(ctx context.Context, input generated.Up
 		return nil, err
 	}
 
-	// If the artnet broadcast address is being updated, reload the DMX service
+	// If the artnet broadcast address is being updated, reload the DMX service.
+	// When ARTNET_ENABLED=false (hard off), the reload only stores the address
+	// so it can be shown; Art-Net output stays off.
 	if input.Key == "artnet_broadcast_address" {
 		if err := r.DMXService.ReloadBroadcastAddress(input.Value); err != nil {
 			// Log but don't fail - the setting was saved
@@ -4494,6 +4497,8 @@ func (r *mutationResolver) UpdateFadeUpdateRate(ctx context.Context, rateHz int)
 // SetArtNetEnabled is the resolver for the setArtNetEnabled field.
 // When disabling, optionally fades to black then stops ArtNet transmission.
 // When enabling, restores ArtNet transmission with the saved broadcast address.
+// When the server runs with ARTNET_ENABLED=false (hard off), enabling returns
+// dmx.ErrArtNetHardOff and changes nothing; disabling still works.
 //
 // Note on fade behavior:
 // - With fadeTime > 0: Uses FadeEngine.FadeToBlack() for a gradual, smooth transition
@@ -4531,6 +4536,11 @@ func (r *mutationResolver) SetArtNetEnabled(ctx context.Context, enabled bool, f
 			return nil, fmt.Errorf("failed to save artnet_enabled setting: %w", err)
 		}
 	} else {
+		// ARTNET_ENABLED=false is a hard off: refuse before changing anything
+		if r.DMXService.IsHardOff() {
+			return nil, dmx.ErrArtNetHardOff
+		}
+
 		// Re-enable with saved broadcast address
 		broadcastSetting, err := r.SettingRepo.FindByKey(ctx, "artnet_broadcast_address")
 		if err != nil {
