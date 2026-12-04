@@ -1,7 +1,11 @@
 package dmx
 
 import (
+	"io"
+	"log"
 	"net"
+	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -200,5 +204,57 @@ func TestErrArtNetHardOff_Text(t *testing.T) {
 	want := "Art-Net output is turned off by the server setting ARTNET_ENABLED=false"
 	if ErrArtNetHardOff == nil || ErrArtNetHardOff.Error() != want {
 		t.Errorf("ErrArtNetHardOff = %v, want %q", ErrArtNetHardOff, want)
+	}
+}
+
+// TestHardOff_GettersAreSafeDuringChanges reads the address and the on/off
+// state while another goroutine changes them. In hard-off mode a reload only
+// stores the address, so nothing is sent. Run with -race: each getter must take
+// the lock, or the race detector fails this test. Each case reads only one
+// getter, so the other getter's lock cannot hide a missing lock.
+func TestHardOff_GettersAreSafeDuringChanges(t *testing.T) {
+	log.SetOutput(io.Discard)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	tests := []struct {
+		name   string
+		change func(s *Service)
+		read   func(s *Service)
+	}{
+		{
+			name:   "GetBroadcastAddress during ReloadBroadcastAddress",
+			change: func(s *Service) { _ = s.ReloadBroadcastAddress("127.0.0.1") },
+			read:   func(s *Service) { _ = s.GetBroadcastAddress() },
+		},
+		{
+			name:   "IsEnabled during DisableArtNet",
+			change: func(s *Service) { s.DisableArtNet() },
+			read:   func(s *Service) { _ = s.IsEnabled() },
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewService(Config{HardOff: true, Port: 1})
+			t.Cleanup(s.Stop)
+
+			const rounds = 500
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < rounds; i++ {
+					tt.change(s)
+				}
+			}()
+			for i := 0; i < rounds; i++ {
+				tt.read(s)
+			}
+			wg.Wait()
+
+			if s.IsEnabled() {
+				t.Error("expected Art-Net output to stay off in hard-off mode")
+			}
+		})
 	}
 }

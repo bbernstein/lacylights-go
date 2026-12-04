@@ -659,6 +659,8 @@ func (s *Service) ClearActiveLook() {
 
 // IsEnabled returns whether DMX output is enabled.
 func (s *Service) IsEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.enabled
 }
 
@@ -670,6 +672,8 @@ func (s *Service) IsHardOff() bool {
 
 // GetBroadcastAddress returns the Art-Net broadcast address.
 func (s *Service) GetBroadcastAddress() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.broadcastAddr
 }
 
