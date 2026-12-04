@@ -2,6 +2,7 @@
 package pubsub
 
 import (
+	"strconv"
 	"sync"
 )
 
@@ -54,7 +55,7 @@ func (ps *PubSub) Subscribe(topic Topic, filter string, bufferSize int) *Subscri
 
 	ps.nextID++
 	sub := &Subscriber{
-		ID:      string(rune(ps.nextID)),
+		ID:      strconv.Itoa(ps.nextID),
 		Topic:   topic,
 		Filter:  filter,
 		Channel: make(chan interface{}, bufferSize),
@@ -64,14 +65,16 @@ func (ps *PubSub) Subscribe(topic Topic, filter string, bufferSize int) *Subscri
 	return sub
 }
 
-// Unsubscribe removes a subscription.
+// Unsubscribe removes a subscription and closes its channel. It matches the
+// exact *Subscriber returned by Subscribe; calling it again, or with a
+// subscriber this PubSub does not hold, does nothing.
 func (ps *PubSub) Unsubscribe(sub *Subscriber) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 
 	subs := ps.subscribers[sub.Topic]
 	for i, s := range subs {
-		if s.ID == sub.ID {
+		if s == sub {
 			// Close the channel
 			close(s.Channel)
 			// Remove from slice

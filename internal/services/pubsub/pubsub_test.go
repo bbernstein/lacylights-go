@@ -1,6 +1,7 @@
 package pubsub
 
 import (
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -341,5 +342,77 @@ func TestTopicConstants(t *testing.T) {
 			t.Errorf("Duplicate topic: %s", topic)
 		}
 		seen[topic] = true
+	}
+}
+
+// TestSubscribe_IDsStayUniquePastRuneRange: IDs are the decimal counter, so
+// they never collapse into one character (55296 is the first number that did).
+func TestSubscribe_IDsStayUniquePastRuneRange(t *testing.T) {
+	ps := New()
+	ps.nextID = 55295
+	first := ps.Subscribe(TopicDMXOutput, "", 1)
+	second := ps.Subscribe(TopicDMXOutput, "", 1)
+	if first.ID != strconv.Itoa(55296) || second.ID != strconv.Itoa(55297) {
+		t.Fatalf("IDs = %q, %q; want 55296, 55297", first.ID, second.ID)
+	}
+}
+
+// TestUnsubscribe_SharedIDRemovesOnlyThatSubscriber: Unsubscribe removes the
+// subscriber it is given, even when an earlier one has the same ID.
+func TestUnsubscribe_SharedIDRemovesOnlyThatSubscriber(t *testing.T) {
+	ps := New()
+	keep := ps.Subscribe(TopicDMXOutput, "", 1)
+	leave := ps.Subscribe(TopicDMXOutput, "", 1)
+	keep.ID, leave.ID = "same", "same"
+
+	ps.Unsubscribe(leave)
+
+	if count := ps.SubscriberCount(TopicDMXOutput); count != 1 {
+		t.Fatalf("count = %d, want 1", count)
+	}
+	// Non-blocking receives: on the old code the wrong channel is closed, so a
+	// plain receive here would hang instead of failing.
+	select {
+	case _, ok := <-leave.Channel:
+		if ok {
+			t.Fatal("leave channel got a message, want it closed")
+		}
+	default:
+		t.Fatal("leave channel should be closed, but it is still open")
+	}
+
+	ps.Publish(TopicDMXOutput, "", "hello")
+	select {
+	case msg, ok := <-keep.Channel:
+		if !ok || msg != "hello" {
+			t.Fatalf("keep got (%v, %v), want (hello, true)", msg, ok)
+		}
+	default:
+		t.Fatal("keep got no message")
+	}
+}
+
+// TestUnsubscribe_RepeatIsNoOp: a second Unsubscribe of the same subscriber does
+// nothing, even when another subscriber shares its ID.
+func TestUnsubscribe_RepeatIsNoOp(t *testing.T) {
+	ps := New()
+	leave := ps.Subscribe(TopicDMXOutput, "", 1)
+	keep := ps.Subscribe(TopicDMXOutput, "", 1)
+	keep.ID = leave.ID
+
+	ps.Unsubscribe(leave)
+	ps.Unsubscribe(leave) // must not panic and must not touch keep
+
+	if count := ps.SubscriberCount(TopicDMXOutput); count != 1 {
+		t.Fatalf("count = %d, want 1", count)
+	}
+	ps.Publish(TopicDMXOutput, "", "hello")
+	select {
+	case msg, ok := <-keep.Channel:
+		if !ok || msg != "hello" {
+			t.Fatalf("keep got (%v, %v), want (hello, true)", msg, ok)
+		}
+	default:
+		t.Fatal("keep got no message")
 	}
 }
