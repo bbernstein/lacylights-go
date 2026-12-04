@@ -4,7 +4,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -213,8 +212,9 @@ func TestErrArtNetHardOff_Text(t *testing.T) {
 // the lock, or the race detector fails this test. Each case reads only one
 // getter, so the other getter's lock cannot hide a missing lock.
 func TestHardOff_GettersAreSafeDuringChanges(t *testing.T) {
+	prev := log.Writer()
 	log.SetOutput(io.Discard)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	t.Cleanup(func() { log.SetOutput(prev) })
 
 	tests := []struct {
 		name   string

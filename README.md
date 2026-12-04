@@ -37,7 +37,7 @@ DATABASE_URL="file:./data.db" PORT=4000 ./build/bin/server
 | `PORT` | `4000` | HTTP server port |
 | `DATABASE_URL` | `file:./lacylights.db` | SQLite database path |
 | `ARTNET_ENABLED` | `true` | Art-Net output on or off. `false` (or `0`) is a hard off: the server sends no Art-Net packets, ignores any broadcast address saved in Settings, and refuses to turn output on from the app. |
-| `ARTNET_BROADCAST` | unset | Art-Net broadcast address at start-up. A broadcast address saved in Settings replaces it. |
+| `ARTNET_BROADCAST` | unset | Art-Net broadcast address at start-up. A broadcast address saved in Settings replaces it. If neither is set, packets go only to this computer (localhost) until an address is saved, or until Art-Net is turned off and back on in Settings, which uses `255.255.255.255`. |
 | `EXPORT_MAX_ROWS` | unset (unlimited) | Max data rows in one CSV/XLSX data export (a table, or a workbook's total) |
 | `EXPORT_MAX_CELLS` | unset (unlimited) | Max cells in a dynamic-width `LOOK_DETAILS` grid |
 | `EXPORT_MAX_BYTES` | unset (unlimited) | Max file size in bytes of any export (CSV/XLSX data exports and project JSON / Eos ASCII exports), measured before the base64 wrapping in the GraphQL response |
