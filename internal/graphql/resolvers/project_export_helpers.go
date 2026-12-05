@@ -115,9 +115,12 @@ func (r *Resolver) checkProjectExportSize(kind string, size int) error {
 // exportMetadataFor returns the metadata block for a JSON project export,
 // built from the export options: the caller's description (kept exactly as
 // typed, not trimmed), the export time in UTC (RFC 3339) and the server
-// version. It returns nil when the caller gave no description, or gave
-// null, an empty string or only spaces, so exports without a description
-// stay exactly as they were (no "metadata" key at all).
+// version. "Exactly as typed" holds for the decoded value: like every other
+// string in the export, the raw JSON file shows &, < and > as \u0026,
+// \u003c and \u003e (Go's default JSON escaping), and any JSON parser
+// turns them back. It returns nil when the caller gave no description, or
+// gave null, an empty string or only spaces, so exports without a
+// description stay exactly as they were (no "metadata" key at all).
 func exportMetadataFor(options *generated.ExportOptionsInput, now time.Time) *export.ExportMetadata {
 	if options == nil {
 		return nil
