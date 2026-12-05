@@ -241,11 +241,28 @@ func crossTenantCases() []crossTenantCase {
 			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
 				return m(w).DeleteFixtureGroup(ctx, rows.fixtureGroup.ID)
 			},
-			unchanged: func(w *tenantWorld, rows *tenantRows) string {
-				return tenantRowMissing(w, "fixture_groups", rows.fixtureGroup.ID)
-			},
+			unchanged: tenantFixtureGroupUnchanged,
 		},
 	}
+}
+
+// tenantFixtureGroupUnchanged returns "" when the fixture group and its
+// member row (the group's fixture) are both still there. A delete that
+// clears the members before it refuses must be caught too.
+func tenantFixtureGroupUnchanged(w *tenantWorld, rows *tenantRows) string {
+	if msg := tenantRowMissing(w, "fixture_groups", rows.fixtureGroup.ID); msg != "" {
+		return msg
+	}
+	var n int64
+	if err := w.r.db.Table("fixture_group_members").
+		Where("group_id = ? AND fixture_id = ?", rows.fixtureGroup.ID, rows.fixture.ID).
+		Count(&n).Error; err != nil {
+		return fmt.Sprintf("count fixture_group_members: %v", err)
+	}
+	if n != 1 {
+		return fmt.Sprintf("fixture_group_members row for group %s is gone", rows.fixtureGroup.ID)
+	}
+	return ""
 }
 
 // crossTenantIdentity is one caller the runner tries, relative to the side
@@ -594,6 +611,33 @@ func TestCrossTenant_RunnerCatchesLeaks(t *testing.T) {
 		}
 		assert.Contains(t, strings.Join(problems, "\n"), "admin on orphan",
 			"an admin refused on the project with no group must be reported")
+	})
+
+	t.Run("clears_members_then_refuses", func(t *testing.T) {
+		// Deletes only the group's member rows, then returns the refusal.
+		// The group row is still there, so only the member check sees it.
+		problems := crossTenantProblems(t, crossTenantCase{
+			field:    "selftest.clears_members_then_refuses",
+			outsider: outcomeDenied,
+			mutates:  true,
+			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
+				err := w.r.ensureProjectAccess(ctx, rows.project.ID)
+				if err == nil {
+					return rows.look, nil
+				}
+				if dbErr := w.r.db.Delete(&models.FixtureGroupMember{}, "group_id = ?", rows.fixtureGroup.ID).Error; dbErr != nil {
+					return nil, dbErr
+				}
+				return nil, err
+			},
+			unchanged: tenantFixtureGroupUnchanged,
+		})
+		for _, label := range []string{"other-member", "other-device", "nogroups", "anon"} {
+			assert.True(t, hasProblem(problems, label), "want a problem for %s, got %q", label, problems)
+		}
+		for _, p := range problems {
+			assert.Contains(t, p, ": data changed: fixture_group_members row ", "only the member check should fail")
+		}
 	})
 
 	t.Run("changes_then_refuses", func(t *testing.T) {

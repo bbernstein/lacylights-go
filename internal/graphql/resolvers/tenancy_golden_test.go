@@ -360,9 +360,27 @@ type tenancyLeaf struct{ parent, typ string }
 
 // tenancyArgLeaves returns every path from the field's arguments, through
 // input objects and lists, that ends at a field that is not an input object
-// (a scalar or an enum).
+// (a scalar or an enum). It stops where an input object holds itself (see
+// tenancyRecursiveArgPaths).
 func tenancyArgLeaves(schema *ast.Schema, def *ast.FieldDefinition) map[string]tenancyLeaf {
+	leaves, _ := tenancyArgWalk(schema, def)
+	return leaves
+}
+
+// tenancyRecursiveArgPaths returns the sorted argument paths where an input
+// object holds itself again (filter.inner for input Filter { inner: Filter }).
+// tenancyArgLeaves stops there, so no ID below such a path is ever seen.
+func tenancyRecursiveArgPaths(schema *ast.Schema, def *ast.FieldDefinition) []string {
+	_, recursive := tenancyArgWalk(schema, def)
+	slices.Sort(recursive)
+	return recursive
+}
+
+// tenancyArgWalk walks the field's arguments for tenancyArgLeaves and
+// tenancyRecursiveArgPaths.
+func tenancyArgWalk(schema *ast.Schema, def *ast.FieldDefinition) (map[string]tenancyLeaf, []string) {
 	out := make(map[string]tenancyLeaf)
+	var recursive []string
 	var walk func(prefix, parent string, typ *ast.Type, onPath map[string]bool)
 	walk = func(prefix, parent string, typ *ast.Type, onPath map[string]bool) {
 		name := typ.Name() // Name unwraps lists.
@@ -372,6 +390,7 @@ func tenancyArgLeaves(schema *ast.Schema, def *ast.FieldDefinition) map[string]t
 			return
 		}
 		if onPath[name] {
+			recursive = append(recursive, prefix)
 			return
 		}
 		onPath[name] = true
@@ -383,7 +402,7 @@ func tenancyArgLeaves(schema *ast.Schema, def *ast.FieldDefinition) map[string]t
 	for _, arg := range def.Arguments {
 		walk(arg.Name, "", arg.Type, map[string]bool{})
 	}
-	return out
+	return out, recursive
 }
 
 // tenancyIDPaths returns every path from the field's arguments, through input
@@ -405,8 +424,9 @@ func tenancyLastSegment(path string) string {
 }
 
 // looksLikeIDName reports whether an argument or input field name names a
-// row ID: id, ids, a name in tenancyArgEntities, or a name ending in Id or
-// Ids.
+// row ID: id, ids, a name in tenancyArgEntities, or a name ending in Id, Ids,
+// ID or IDs. A name ending in SSID or SSIDs is a Wi-Fi network name, not a
+// row ID.
 func looksLikeIDName(name string) bool {
 	if name == "id" || name == "ids" {
 		return true
@@ -414,7 +434,11 @@ func looksLikeIDName(name string) bool {
 	if _, ok := tenancyArgEntities[name]; ok {
 		return true
 	}
-	return strings.HasSuffix(name, "Id") || strings.HasSuffix(name, "Ids")
+	base := strings.TrimSuffix(name, "s")
+	if strings.HasSuffix(base, "SSID") {
+		return false
+	}
+	return strings.HasSuffix(base, "Id") || strings.HasSuffix(base, "ID")
 }
 
 // tenancyMistypedIDPaths returns the sorted argument paths of def whose last
@@ -677,25 +701,72 @@ func tenancyBareIDEntity(key string) string {
 	return tenancyBareIDEntityFromName(key)
 }
 
-// tenancyBareIDEntityFromName returns the longest project-row entity whose
-// name appears in the field name, ignoring case (deleteCue gives cue,
-// updateEffectChannel gives effectChannel, not effect). It returns "" when no
-// entity name appears. scope, library and userGroup are never named by a bare
-// id, so they are skipped.
+// tenancyBareIDEntityFromName returns the project-row entity the field name
+// names, matching whole camelCase words; the entity's last word may also
+// match its plural (cuesByIds gives cue). When several entity names appear,
+// the longest wins only if every other one is part of it (updateEffectChannel
+// gives effectChannel, not effect). It returns "" when no entity name appears
+// as whole words (lookupThing does not name look), or when two names appear
+// side by side (updateCueEffect): such a field needs a tenancyBareIDOverrides
+// entry. scope, library and userGroup are never named by a bare id, so they
+// are skipped.
 func tenancyBareIDEntityFromName(key string) string {
 	_, field, _ := strings.Cut(key, ".")
-	field = strings.ToLower(field)
-	best := ""
+	words := tenancyCamelWords(field)
+	type match struct {
+		entity     string
+		start, end int // word span [start, end)
+	}
+	var matches []match
 	for _, entity := range slices.Sorted(maps.Keys(tenancyEntities)) {
 		switch entity {
 		case "scope", "library", "userGroup":
 			continue
 		}
-		if len(entity) > len(best) && strings.Contains(field, strings.ToLower(entity)) {
-			best = entity
+		want := tenancyCamelWords(entity)
+		for start := 0; start+len(want) <= len(words); start++ {
+			ok := true
+			for j, w := range want {
+				got := words[start+j]
+				if got != w && (j < len(want)-1 || got != w+"s") {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				matches = append(matches, match{entity, start, start + len(want)})
+			}
 		}
 	}
-	return best
+	if len(matches) == 0 {
+		return ""
+	}
+	best := matches[0]
+	for _, m := range matches[1:] {
+		if m.end-m.start > best.end-best.start {
+			best = m
+		}
+	}
+	for _, m := range matches {
+		if m.start < best.start || m.end > best.end {
+			return "" // two entity names side by side: ambiguous.
+		}
+	}
+	return best.entity
+}
+
+// tenancyCamelWords splits a camelCase name into lower-case words:
+// deleteCueList gives [delete cue list].
+func tenancyCamelWords(name string) []string {
+	var words []string
+	start := 0
+	for i := 1; i < len(name); i++ {
+		if name[i] >= 'A' && name[i] <= 'Z' {
+			words = append(words, strings.ToLower(name[start:i]))
+			start = i
+		}
+	}
+	return append(words, strings.ToLower(name[start:]))
 }
 
 func TestTenancy_BareIDEntity(t *testing.T) {
@@ -714,6 +785,19 @@ func TestTenancy_BareIDEntity(t *testing.T) {
 		assert.Equal(t, want, tenancyBareIDEntity(key), key)
 	}
 	assert.Equal(t, "effectFixture", tenancyBareIDEntityFromName("Mutation.removeChannelFromEffectFixture"))
+
+	// Whole words only, plurals allowed, and no guess when two names sit
+	// side by side.
+	for key, want := range map[string]string{
+		"Query.cueListsByIds":      "cueList",
+		"Query.lookBoardsByIds":    "lookBoard",
+		"Mutation.updateCueEffect": "",
+		"Query.lookupThing":        "",
+		"Query.cueing":             "",
+	} {
+		assert.Equal(t, want, tenancyBareIDEntityFromName(key), key)
+	}
+	assert.Equal(t, []string{"delete", "cue", "list"}, tenancyCamelWords("deleteCueList"))
 }
 
 func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
@@ -748,7 +832,7 @@ func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
 				if _, over := tenancyBareIDOverrides[key]; over {
 					usedOverrides[key] = true
 				}
-				if !assert.NotEmpty(t, want, "%s: ref %s: the field name names no entity; add %s to tenancyBareIDOverrides", key, ref, key) {
+				if !assert.NotEmpty(t, want, "%s: ref %s: the field name names no entity, or two side by side; add %s to tenancyBareIDOverrides", key, ref, key) {
 					continue
 				}
 				ok = true
@@ -840,4 +924,31 @@ func TestTenancy_ArgPathHelpers(t *testing.T) {
 	other := schema.Query.Fields.ForName("other")
 	require.NotNil(t, other)
 	assert.Equal(t, []string{"effectChannelId", "filter.groupId"}, tenancyOtherIDPaths(schema, other))
+
+	assert.Equal(t, []string{"filter.inner"}, tenancyRecursiveArgPaths(schema, def))
+	assert.Empty(t, tenancyRecursiveArgPaths(schema, other))
+}
+
+// TestTenancy_NoRecursiveInputArgs fails when a root field's arguments reach
+// an input object that holds itself. The path helpers stop there, so an ID
+// below it would need no ref. Decide how such IDs are checked before adding
+// one.
+func TestTenancy_NoRecursiveInputArgs(t *testing.T) {
+	schema := authGateSchema()
+	fields := rootFieldsByKey(schema)
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		assert.Empty(t, tenancyRecursiveArgPaths(schema, fields[key]),
+			"%s: an input object holds itself here, so IDs below it are not checked", key)
+	}
+}
+
+func TestTenancy_LooksLikeIDName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"id": true, "ids": true, "usesFixture": true,
+		"lookId": true, "lookIds": true, "projectID": true, "cueIDs": true,
+		"ssid": false, "connectToSSID": false, "networkSSIDs": false,
+		"note": false, "valid": false,
+	} {
+		assert.Equal(t, want, looksLikeIDName(name), name)
+	}
 }
