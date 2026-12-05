@@ -10,7 +10,7 @@ Mutation.addFixturesToGroup project(fixture:fixtureIds,fixtureGroup:groupId)
 Mutation.addFixturesToLook project(fixture:fixtureValues.fixtureId,look:lookId)
 Mutation.addLookToBoard project(look:input.lookId,lookBoard:input.lookBoardId)
 Mutation.addUserToGroup group
-Mutation.appleSignIn self
+Mutation.appleSignIn todo
 Mutation.approveDevice admin
 Mutation.authorizeDevice pre-auth
 Mutation.bulkCreateCueLists project(project:input.cueLists.projectId)
@@ -116,9 +116,9 @@ Mutation.reorderFixturesInGroup project(fixture:input.fixtureIds,fixtureGroup:in
 Mutation.reorderLookFixtures project(fixture:fixtureOrders.fixtureId,look:lookId)
 Mutation.reorderProjectFixtures project(fixture:fixtureOrders.fixtureId,project:projectId)
 Mutation.requestEmailVerification self
-Mutation.requestPasswordReset self
+Mutation.requestPasswordReset todo
 Mutation.resetAPTimeout admin
-Mutation.resetPassword self
+Mutation.resetPassword todo
 Mutation.restoreProject project(project:id)
 Mutation.resumeCueList project(cueList:cueListId)
 Mutation.revokeAllUserSessions admin
@@ -167,7 +167,7 @@ Mutation.updateRepository admin
 Mutation.updateSetting admin
 Mutation.updateUser admin
 Mutation.updateUserGroup group
-Mutation.verifyEmail self
+Mutation.verifyEmail todo
 Query.allDmxOutput shared-rig
 Query.apClients shared-rig
 Query.apConfig shared-rig

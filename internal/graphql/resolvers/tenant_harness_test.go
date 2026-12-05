@@ -336,7 +336,9 @@ func describeTenantResult(res any) string {
 }
 
 // isEmptyResult reports whether a resolver result carries no data: nil, a nil
-// pointer, a nil or empty slice, or false.
+// pointer, a nil or empty slice or map, or the zero value of any other type
+// (false, "", 0, a zero struct). A non-nil pointer counts as data even when
+// it points at a zero value.
 func isEmptyResult(v any) bool {
 	if v == nil {
 		return true
@@ -345,12 +347,10 @@ func isEmptyResult(v any) bool {
 	switch rv.Kind() {
 	case reflect.Pointer:
 		return rv.IsNil()
-	case reflect.Slice:
+	case reflect.Slice, reflect.Map:
 		return rv.Len() == 0
-	case reflect.Bool:
-		return !rv.Bool()
 	}
-	return false
+	return rv.IsZero()
 }
 
 // =============================================================================
@@ -530,13 +530,22 @@ func TestCrossTenant_RunnerCatchesLeaks(t *testing.T) {
 			"empty slice":     []*models.LookBoard{},
 			"typed nil slice": []*models.LookBoard(nil),
 			"false":           false,
+			"empty string":    "",
+			"zero int":        0,
+			"empty map":       map[string]int{},
+			"nil map":         map[string]int(nil),
+			"zero struct":     models.Look{},
 		} {
 			assert.True(t, isEmptyResult(v), "%s should be empty", name)
 		}
 		for name, v := range map[string]any{
-			"pointer": &models.Look{},
-			"slice":   []*models.LookBoard{{}},
-			"true":    true,
+			"pointer":         &models.Look{},
+			"slice":           []*models.LookBoard{{}},
+			"true":            true,
+			"string":          "x",
+			"int":             1,
+			"map":             map[string]int{"a": 1},
+			"non-zero struct": models.Look{ID: "l1"},
 		} {
 			assert.False(t, isEmptyResult(v), "%s should not be empty", name)
 		}

@@ -20,6 +20,10 @@ package resolvers
 // exists. Because of that, callers must keep their own "not found" result
 // for admins and for auth off, and must call the helper before they load or
 // change the row.
+//
+// The older ensureProjectAccess in auth_resolvers.go does not follow rule 5
+// yet: it returns "project not found" for a missing project. It is brought in
+// line by the later change that adds the project checks.
 
 import (
 	"context"

@@ -52,6 +52,15 @@ package resolvers
 // project(project:options.targetProjectId), which covers an import into an
 // existing project. With no target project they create a new project in one
 // of the caller's groups, the same rule as Mutation.createProject.
+//
+// Query.exportDataTable is written as project(project:projectId,...). For the
+// FIXTURE_LIBRARY table projectId may be null; the export then reads only the
+// global fixture library and follows the global-library rule. A projectId
+// given with FIXTURE_LIBRARY is still checked with the project rule.
+//
+// A previewSession ref is checked through the session's project, like every
+// other row. Whether only the user who started a preview may change it is
+// left to the later change that adds the preview checks.
 // =============================================================================
 
 import (
@@ -108,9 +117,18 @@ var tenancyEntities = map[string]bool{
 }
 
 // tenancyTodoFields are the only fields that may use the todo class. Each one
-// is decided by a later change.
+// is decided by a later change. The list is sorted byte-wise.
+//
+// The four "not built" fields are sign-in and recovery flows. Today each one
+// only returns "not enabled". They act on the user named by an email or a
+// token, not on the caller, so "self" does not fit them; their rule is set
+// when they are built.
 var tenancyTodoFields = []string{
+	"Mutation.appleSignIn",          // not built
 	"Mutation.importProjectFromQLC", // which group gets the new project
+	"Mutation.requestPasswordReset", // not built
+	"Mutation.resetPassword",        // not built
+	"Mutation.verifyEmail",          // not built
 	"Query.currentActiveLook",       // shared rig or project
 }
 
