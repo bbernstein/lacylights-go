@@ -1,0 +1,480 @@
+package resolvers
+
+// =============================================================================
+// Tenancy class for every GraphQL root field.
+//
+// testdata/tenancy_root_fields.txt gives every Query, Mutation and
+// Subscription root field one tenancy class: the access rule the field should
+// follow. A new root field fails TestTenancy_EveryRootFieldIsClassified until
+// it has a line.
+//
+// Line format: "<Object>.<field> <class>". One line per root field, no blank
+// lines, no comments, lines sorted byte-wise, and the file ends with one
+// newline.
+//
+// Classes:
+//   - pre-auth: runs with no identity. The pre-auth lines must equal
+//     preAuthRootFields in auth_gate.go.
+//   - self: acts only on the caller's own user, sessions, invitations or
+//     credentials.
+//   - admin: system admin only. This includes host-wide settings, Wi-Fi and
+//     access point control, Art-Net, the fade update rate, software updates
+//     and fixture library edits and deletes. Mutation.startAPMode is admin but
+//     is also open to callers on this host (directLoopbackRootFields).
+//   - group: acts on a user group named by an argument, returns only rows
+//     from the caller's groups, or creates a project in one of the caller's
+//     groups.
+//   - project(<ref>,...): reads or changes rows that belong to one project.
+//     The caller must be a member of that project's group.
+//   - shared-rig: state of the one shared server and lighting rig: DMX
+//     output, blackout, grand master, fade to black, channel values, playback
+//     status, and server, network and Wi-Fi status and settings reads. Open
+//     to every signed-in identity.
+//   - global-library: shared data that is not the live rig: the fixture
+//     definition library and its imports, OFL import status and the export
+//     table catalog.
+//   - todo: the rule is decided by a later change. Only the fields in
+//     tenancyTodoFields may use it.
+//
+// A project(...) class lists refs, each "<entity>:<path>":
+//   - no spaces; refs separated by ","; refs sorted byte-wise and unique;
+//   - <path> is an argument name followed by "."-separated input object
+//     field names (lists are walked through, with no [] notation), and it
+//     must end at a field whose type is ID;
+//   - every ID path of the field's arguments, at any depth, must be listed;
+//   - <entity> is one of tenancyEntities. "scope" is the look, cue list or
+//     look board chosen by another argument; "library" is a fixture
+//     definition or mode ID; "userGroup" is a user group ID and is used only
+//     by Mutation.updateProject's input.groupId, which moves the project to
+//     another group.
+//
+// Mutation.importProject and Mutation.importProjectFromEos are written as
+// project(project:options.targetProjectId), which covers an import into an
+// existing project. With no target project they create a new project in one
+// of the caller's groups, the same rule as Mutation.createProject.
+// =============================================================================
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/vektah/gqlparser/v2/ast"
+)
+
+const tenancyGoldenFile = "testdata/tenancy_root_fields.txt"
+
+// Tenancy class names.
+const (
+	tenancyPreAuth       = "pre-auth"
+	tenancySelf          = "self"
+	tenancyAdmin         = "admin"
+	tenancyGroup         = "group"
+	tenancyProject       = "project"
+	tenancySharedRig     = "shared-rig"
+	tenancyGlobalLibrary = "global-library"
+	tenancyTodo          = "todo"
+)
+
+var tenancyClassNames = []string{
+	tenancyPreAuth, tenancySelf, tenancyAdmin, tenancyGroup, tenancyProject,
+	tenancySharedRig, tenancyGlobalLibrary, tenancyTodo,
+}
+
+// tenancyEntities are the row kinds a project(...) ref can name.
+var tenancyEntities = map[string]bool{
+	"project":         true,
+	"fixture":         true,
+	"instanceChannel": true,
+	"look":            true,
+	"cueList":         true,
+	"cue":             true,
+	"lookBoard":       true,
+	"lookBoardButton": true,
+	"fixtureGroup":    true,
+	"effect":          true,
+	"effectFixture":   true,
+	"effectChannel":   true,
+	"previewSession":  true,
+	"operation":       true,
+	"scope":           true,
+	"library":         true,
+	"userGroup":       true,
+}
+
+// tenancyTodoFields are the only fields that may use the todo class. Each one
+// is decided by a later change.
+var tenancyTodoFields = []string{
+	"Mutation.importProjectFromQLC", // which group gets the new project
+	"Query.currentActiveLook",       // shared rig or project
+}
+
+// tenancyArgEntities gives the entity a ref must use when its path ends in one
+// of these names. Bare id and ids are not checked here. groupId is handled by
+// tenancyGroupIDEntity.
+var tenancyArgEntities = map[string]string{
+	"projectId":       "project",
+	"projectIds":      "project",
+	"targetProjectId": "project",
+	"lookId":          "look",
+	"lookIds":         "look",
+	"lookId1":         "look",
+	"lookId2":         "look",
+	"sourceLookId":    "look",
+	"targetLookIds":   "look",
+	"fixtureId":       "fixture",
+	"fixtureIds":      "fixture",
+	"usesFixture":     "fixture",
+	"cueListId":       "cueList",
+	"cueListIds":      "cueList",
+	"cueId":           "cue",
+	"cueIds":          "cue",
+	"lookBoardId":     "lookBoard",
+	"lookBoardIds":    "lookBoard",
+	"buttonId":        "lookBoardButton",
+	"buttonIds":       "lookBoardButton",
+	"effectId":        "effect",
+	"effectFixtureId": "effectFixture",
+	"sessionId":       "previewSession",
+	"operationId":     "operation",
+	"channelId":       "instanceChannel",
+	"definitionId":    "library",
+	"definitionIds":   "library",
+	"modeId":          "library",
+	"scopeId":         "scope",
+}
+
+// tenancyGroupIDEntity is the entity for a path ending in groupId. parent is
+// the input object that holds it ("" for a field argument). Only
+// CreateProjectInput's groupId names a user group; every other groupId names a
+// fixture group.
+func tenancyGroupIDEntity(parent string) string {
+	if parent == "CreateProjectInput" {
+		return "userGroup"
+	}
+	return "fixtureGroup"
+}
+
+// tenancyRef is one "<entity>:<path>" ref of a project(...) class.
+type tenancyRef struct{ entity, path string }
+
+func (r tenancyRef) String() string { return r.entity + ":" + r.path }
+
+// tenancyClass is the parsed class of one golden line.
+type tenancyClass struct {
+	name string       // one of tenancyClassNames
+	refs []tenancyRef // only for name == "project"
+}
+
+// parseTenancyLine parses one golden line into its field key and class.
+func parseTenancyLine(line string) (key string, class tenancyClass, err error) {
+	key, rest, ok := strings.Cut(line, " ")
+	if !ok || key == "" || rest == "" {
+		return "", tenancyClass{}, fmt.Errorf("line %q: want \"<Object>.<field> <class>\"", line)
+	}
+	if strings.ContainsAny(rest, " \t") {
+		return "", tenancyClass{}, fmt.Errorf("line %q: the class must not contain spaces", line)
+	}
+	name, args, hasParens := strings.Cut(rest, "(")
+	if !slices.Contains(tenancyClassNames, name) {
+		return "", tenancyClass{}, fmt.Errorf("line %q: unknown class %q", line, name)
+	}
+	if name != tenancyProject {
+		if hasParens {
+			return "", tenancyClass{}, fmt.Errorf("line %q: only the project class takes refs", line)
+		}
+		return key, tenancyClass{name: name}, nil
+	}
+	if !hasParens {
+		return "", tenancyClass{}, fmt.Errorf("line %q: project needs refs, as project(<entity>:<path>,...)", line)
+	}
+	inner, ok := strings.CutSuffix(args, ")")
+	if !ok || inner == "" || strings.ContainsAny(inner, "()") {
+		return "", tenancyClass{}, fmt.Errorf("line %q: project needs refs, as project(<entity>:<path>,...)", line)
+	}
+	var refs []tenancyRef
+	var prev string
+	for _, raw := range strings.Split(inner, ",") {
+		entity, path, ok := strings.Cut(raw, ":")
+		if !ok || entity == "" || path == "" {
+			return "", tenancyClass{}, fmt.Errorf("line %q: ref %q must be <entity>:<path>", line, raw)
+		}
+		if !tenancyEntities[entity] {
+			return "", tenancyClass{}, fmt.Errorf("line %q: unknown entity %q", line, entity)
+		}
+		if slices.Contains(strings.Split(path, "."), "") {
+			return "", tenancyClass{}, fmt.Errorf("line %q: ref %q has an empty path segment", line, raw)
+		}
+		switch {
+		case raw == prev:
+			return "", tenancyClass{}, fmt.Errorf("line %q: duplicate ref %q", line, raw)
+		case raw < prev:
+			return "", tenancyClass{}, fmt.Errorf("line %q: refs must be sorted (%q before %q)", line, raw, prev)
+		}
+		prev = raw
+		refs = append(refs, tenancyRef{entity: entity, path: path})
+	}
+	return key, tenancyClass{name: name, refs: refs}, nil
+}
+
+// readTenancyGolden parses the golden file into field key -> class.
+func readTenancyGolden(t *testing.T) map[string]tenancyClass {
+	t.Helper()
+	raw, err := os.ReadFile(tenancyGoldenFile)
+	require.NoError(t, err)
+	text := string(raw)
+	require.True(t, strings.HasSuffix(text, "\n") && !strings.HasSuffix(text, "\n\n"),
+		"%s must end with exactly one newline", tenancyGoldenFile)
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	assert.True(t, slices.IsSorted(lines), "%s must stay sorted", tenancyGoldenFile)
+
+	classes := make(map[string]tenancyClass, len(lines))
+	for i, line := range lines {
+		require.NotEmpty(t, line, "blank line %d in %s", i+1, tenancyGoldenFile)
+		key, class, err := parseTenancyLine(line)
+		require.NoError(t, err, "%s line %d", tenancyGoldenFile, i+1)
+		_, dup := classes[key]
+		require.False(t, dup, "duplicate line for %s in %s", key, tenancyGoldenFile)
+		classes[key] = class
+	}
+	return classes
+}
+
+// rootFieldsByKey maps "Object.field" to its definition.
+func rootFieldsByKey(schema *ast.Schema) map[string]*ast.FieldDefinition {
+	out := make(map[string]*ast.FieldDefinition)
+	for _, f := range allRootFields(schema) {
+		out[f.key()] = f.def
+	}
+	return out
+}
+
+// tenancyKeysOfClass returns the sorted keys whose class is name.
+func tenancyKeysOfClass(classes map[string]tenancyClass, name string) []string {
+	var out []string
+	for key, class := range classes {
+		if class.name == name {
+			out = append(out, key)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// resolveTenancyPath walks path from the field's arguments through input
+// objects. It returns the type the path ends at and the input object that
+// holds the last segment ("" when the path is a single argument).
+func resolveTenancyPath(schema *ast.Schema, def *ast.FieldDefinition, path string) (*ast.Type, string, error) {
+	segments := strings.Split(path, ".")
+	arg := def.Arguments.ForName(segments[0])
+	if arg == nil {
+		return nil, "", fmt.Errorf("%q is not an argument", segments[0])
+	}
+	typ, parent := arg.Type, ""
+	for _, seg := range segments[1:] {
+		obj := schema.Types[typ.Name()]
+		if obj == nil || obj.Kind != ast.InputObject {
+			return nil, "", fmt.Errorf("segment %q: %s is not an input object", seg, typ.Name())
+		}
+		field := obj.Fields.ForName(seg)
+		if field == nil {
+			return nil, "", fmt.Errorf("segment %q is not a field of %s", seg, obj.Name)
+		}
+		typ, parent = field.Type, obj.Name
+	}
+	return typ, parent, nil
+}
+
+// tenancyIDPaths returns every path from the field's arguments, through input
+// objects and lists, that ends at a field of type ID. Values are the input
+// object that holds the last segment ("" for an argument).
+func tenancyIDPaths(schema *ast.Schema, def *ast.FieldDefinition) map[string]string {
+	out := make(map[string]string)
+	var walk func(prefix, parent string, typ *ast.Type, onPath map[string]bool)
+	walk = func(prefix, parent string, typ *ast.Type, onPath map[string]bool) {
+		name := typ.Name() // Name unwraps lists.
+		if name == "ID" {
+			out[prefix] = parent
+			return
+		}
+		obj := schema.Types[name]
+		if obj == nil || obj.Kind != ast.InputObject || onPath[name] {
+			return
+		}
+		onPath[name] = true
+		for _, field := range obj.Fields {
+			walk(prefix+"."+field.Name, name, field.Type, onPath)
+		}
+		delete(onPath, name)
+	}
+	for _, arg := range def.Arguments {
+		walk(arg.Name, "", arg.Type, map[string]bool{})
+	}
+	return out
+}
+
+func TestTenancy_ParseLine(t *testing.T) {
+	valid := []struct {
+		line  string
+		key   string
+		class tenancyClass
+	}{
+		{"Query.me pre-auth", "Query.me", tenancyClass{name: tenancyPreAuth}},
+		{"Query.users admin", "Query.users", tenancyClass{name: tenancyAdmin}},
+		{"Query.dmxOutput shared-rig", "Query.dmxOutput", tenancyClass{name: tenancySharedRig}},
+		{"Query.look project(look:id)", "Query.look", tenancyClass{
+			name: tenancyProject, refs: []tenancyRef{{"look", "id"}},
+		}},
+		{"Query.compareLooks project(look:lookId1,look:lookId2)", "Query.compareLooks", tenancyClass{
+			name: tenancyProject, refs: []tenancyRef{{"look", "lookId1"}, {"look", "lookId2"}},
+		}},
+		{"Mutation.updateProject project(project:id,userGroup:input.groupId)", "Mutation.updateProject", tenancyClass{
+			name: tenancyProject, refs: []tenancyRef{{"project", "id"}, {"userGroup", "input.groupId"}},
+		}},
+	}
+	for _, tc := range valid {
+		t.Run(tc.line, func(t *testing.T) {
+			key, class, err := parseTenancyLine(tc.line)
+			require.NoError(t, err)
+			assert.Equal(t, tc.key, key)
+			assert.Equal(t, tc.class, class)
+		})
+	}
+
+	invalid := []struct{ name, line string }{
+		{"no space", "Query.me"},
+		{"empty class", "Query.me "},
+		{"unknown class", "Query.x tenant"},
+		{"empty refs", "Query.x project()"},
+		{"project without parens", "Query.x project"},
+		{"parens on non-project class", "Query.x admin(project:id)"},
+		{"unknown entity", "Query.x project(user:id)"},
+		{"ref with no colon", "Query.x project(lookid)"},
+		{"ref with empty path", "Query.x project(look:)"},
+		{"ref with empty segment", "Query.x project(look:input..id)"},
+		{"unsorted refs", "Query.x project(look:b,look:a)"},
+		{"duplicate ref", "Query.x project(look:a,look:a)"},
+		{"space inside parens", "Query.x project(look:a, look:b)"},
+		{"missing close paren", "Query.x project(look:a"},
+		{"text after close paren", "Query.x project(look:a)x"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parseTenancyLine(tc.line)
+			assert.Error(t, err, "line %q", tc.line)
+		})
+	}
+}
+
+func TestTenancy_EveryRootFieldIsClassified(t *testing.T) {
+	classes := readTenancyGolden(t)
+	fields := rootFieldsByKey(authGateSchema())
+
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		_, ok := classes[key]
+		assert.True(t, ok,
+			"classify %s in %s; see the class list at the top of tenancy_golden_test.go", key, tenancyGoldenFile)
+	}
+	for _, key := range slices.Sorted(maps.Keys(classes)) {
+		_, ok := fields[key]
+		assert.True(t, ok,
+			"%s is in %s but not in the schema; remove or rename its line", key, tenancyGoldenFile)
+	}
+}
+
+func TestTenancy_PreAuthMatchesAuthGate(t *testing.T) {
+	preAuth := tenancyKeysOfClass(readTenancyGolden(t), tenancyPreAuth)
+	assert.Equal(t, slices.Sorted(maps.Keys(preAuthRootFields)), preAuth,
+		"the pre-auth lines in %s must equal preAuthRootFields in auth_gate.go", tenancyGoldenFile)
+	assert.Len(t, preAuth, 11)
+}
+
+func TestTenancy_TodoIsLimited(t *testing.T) {
+	todo := tenancyKeysOfClass(readTenancyGolden(t), tenancyTodo)
+	assert.Equal(t, tenancyTodoFields, todo,
+		"only %v may be todo in %s", tenancyTodoFields, tenancyGoldenFile)
+}
+
+func TestTenancy_ProjectRefsResolveInSchema(t *testing.T) {
+	classes := readTenancyGolden(t)
+	schema := authGateSchema()
+	fields := rootFieldsByKey(schema)
+
+	for _, key := range tenancyKeysOfClass(classes, tenancyProject) {
+		def := fields[key]
+		if def == nil {
+			continue // TestTenancy_EveryRootFieldIsClassified reports it.
+		}
+		for _, ref := range classes[key].refs {
+			typ, _, err := resolveTenancyPath(schema, def, ref.path)
+			if !assert.NoError(t, err, "%s: ref %s", key, ref) {
+				continue
+			}
+			assert.Equal(t, "ID", typ.Name(), "%s: ref %s ends at %s, not ID", key, ref, typ.Name())
+		}
+	}
+}
+
+func TestTenancy_ProjectRefsAreComplete(t *testing.T) {
+	classes := readTenancyGolden(t)
+	schema := authGateSchema()
+	fields := rootFieldsByKey(schema)
+
+	for _, key := range tenancyKeysOfClass(classes, tenancyProject) {
+		def := fields[key]
+		if def == nil {
+			continue // TestTenancy_EveryRootFieldIsClassified reports it.
+		}
+		idPaths := tenancyIDPaths(schema, def)
+		listed := make(map[string]bool)
+		for _, ref := range classes[key].refs {
+			listed[ref.path] = true
+		}
+		for _, path := range slices.Sorted(maps.Keys(idPaths)) {
+			assert.True(t, listed[path], "%s: list %s as <entity>:%s", key, path, path)
+		}
+		for _, path := range slices.Sorted(maps.Keys(listed)) {
+			_, ok := idPaths[path]
+			assert.True(t, ok, "%s: %s is not an ID path", key, path)
+		}
+	}
+}
+
+func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
+	classes := readTenancyGolden(t)
+	schema := authGateSchema()
+	fields := rootFieldsByKey(schema)
+
+	var userGroupRefs []string
+	for _, key := range tenancyKeysOfClass(classes, tenancyProject) {
+		def := fields[key]
+		if def == nil {
+			continue // TestTenancy_EveryRootFieldIsClassified reports it.
+		}
+		for _, ref := range classes[key].refs {
+			if ref.entity == "userGroup" {
+				userGroupRefs = append(userGroupRefs, key+" "+ref.String())
+			}
+			_, parent, err := resolveTenancyPath(schema, def, ref.path)
+			if err != nil {
+				continue // TestTenancy_ProjectRefsResolveInSchema reports it.
+			}
+			segments := strings.Split(ref.path, ".")
+			last := segments[len(segments)-1]
+			want, ok := tenancyArgEntities[last]
+			if last == "groupId" {
+				want, ok = tenancyGroupIDEntity(parent), true
+			}
+			if ok {
+				assert.Equal(t, want, ref.entity, "%s: ref %s should name a %s", key, ref, want)
+			}
+		}
+	}
+	assert.Equal(t, []string{"Mutation.updateProject userGroup:input.groupId"}, userGroupRefs,
+		"userGroup is only for Mutation.updateProject's input.groupId")
+}
