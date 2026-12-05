@@ -413,10 +413,40 @@ func tenancyMistypedIDPaths(schema *ast.Schema, def *ast.FieldDefinition) []stri
 	return out
 }
 
-// tenancyNotProjectRows lists argument paths, outside project(...) lines, whose
-// name is in tenancyArgEntities but that do not name a project's row.
+// tenancyNotProjectRows lists argument paths, outside project(...) lines, that
+// could name a project's row but do not: a name in tenancyArgEntities, or a
+// bare id or ids. Each entry says what the ID names. When a new field trips
+// TestTenancy_OnlyProjectFieldsTakeProjectRows and its ID is not a project's
+// row, add an entry here rather than renaming the argument.
 var tenancyNotProjectRows = map[string]bool{
-	"Mutation.revokeSession sessionId": true, // a sign-in session, not a preview session
+	"Mutation.deleteFixtureDefinition id": true, // a fixture library definition
+	"Mutation.deleteUser id":              true, // a user
+	"Mutation.deleteUserGroup id":         true, // a user group
+	"Mutation.revokeDevice id":            true, // a device
+	"Mutation.revokeSession sessionId":    true, // a sign-in session, not a preview session
+	"Mutation.updateDevice id":            true, // a device
+	"Mutation.updateFixtureDefinition id": true, // a fixture library definition
+	"Mutation.updateUser id":              true, // a user
+	"Mutation.updateUserGroup id":         true, // a user group
+	"Query.device id":                     true, // a device
+	"Query.fixtureDefinition id":          true, // a fixture library definition
+	"Query.fixtureDefinitionsByIds ids":   true, // fixture library definitions
+	"Query.user id":                       true, // a user
+	"Query.userGroup id":                  true, // a user group
+}
+
+// tenancyBareIDPaths returns the sorted ID paths of def whose last segment is
+// a bare id or ids. The name does not say which row it is, so outside
+// project(...) lines each one must be listed in tenancyNotProjectRows.
+func tenancyBareIDPaths(schema *ast.Schema, def *ast.FieldDefinition) []string {
+	var out []string
+	for path := range tenancyIDPaths(schema, def) {
+		if last := tenancyLastSegment(path); last == "id" || last == "ids" {
+			out = append(out, path)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // tenancyProjectScopedPaths returns the sorted ID paths of def whose last
@@ -601,9 +631,10 @@ func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
 }
 
 // TestTenancy_OnlyProjectFieldsTakeProjectRows fails when a field outside the
-// project(...) class takes the ID of a row that belongs to a project. Such a
-// field needs a project(...) line, or the later change would add no project
-// check for it.
+// project(...) class takes the ID of a row that belongs to a project, or a
+// bare id or ids that is not listed in tenancyNotProjectRows. Such a field
+// needs a project(...) line, or the later change would add no project check
+// for it.
 func TestTenancy_OnlyProjectFieldsTakeProjectRows(t *testing.T) {
 	classes := readTenancyGolden(t)
 	schema := authGateSchema()
@@ -616,7 +647,8 @@ func TestTenancy_OnlyProjectFieldsTakeProjectRows(t *testing.T) {
 			continue
 		}
 		var paths []string
-		for _, path := range tenancyProjectScopedPaths(schema, def) {
+		candidates := append(tenancyProjectScopedPaths(schema, def), tenancyBareIDPaths(schema, def)...)
+		for _, path := range candidates {
 			if tenancyNotProjectRows[key+" "+path] {
 				used[key+" "+path] = true
 				continue
@@ -660,4 +692,5 @@ func TestTenancy_ArgPathHelpers(t *testing.T) {
 	}, tenancyIDPaths(schema, def))
 	assert.Equal(t, []string{"filter.lookId", "lookIds"}, tenancyMistypedIDPaths(schema, def))
 	assert.Equal(t, []string{"effectId", "filter.usesFixture"}, tenancyProjectScopedPaths(schema, def))
+	assert.Equal(t, []string{"id"}, tenancyBareIDPaths(schema, def))
 }
