@@ -52,6 +52,8 @@ type Config struct {
 	Enabled           bool
 	DeviceAuthEnabled bool
 	// RegistrationDisabled turns off self sign-up (Register); zero value keeps it open.
+	// Any future path that creates an account for a caller who is not signed in
+	// (for example Apple sign-in or device authorization) must check it too.
 	RegistrationDisabled bool
 }
 

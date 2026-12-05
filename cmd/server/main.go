@@ -164,7 +164,7 @@ func main() {
 		}
 		log.Println("🔐 Auth service initialized")
 		if !cfg.AuthAllowRegistration {
-			log.Println("Self sign-up is off (AUTH_ALLOW_REGISTRATION=false); only admins can create accounts")
+			log.Println("Self sign-up is off (AUTH_ALLOW_REGISTRATION is false or not a recognized true/false value); only admins can create accounts")
 		}
 
 		// Ensure default admin user exists (creates one if no users exist)

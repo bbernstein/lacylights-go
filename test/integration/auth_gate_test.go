@@ -51,6 +51,13 @@ type authGateServer struct {
 
 func startAuthGateServer(t *testing.T) *authGateServer {
 	t.Helper()
+	return startAuthGateServerWith(t, nil)
+}
+
+// startAuthGateServerWith is startAuthGateServer, but configure (when not nil)
+// can change the auth config before the service is built.
+func startAuthGateServerWith(t *testing.T, configure func(*auth.Config)) *authGateServer {
+	t.Helper()
 	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
@@ -61,7 +68,7 @@ func startAuthGateServer(t *testing.T) *authGateServer {
 		&models.Operation{}, &models.OperationPointer{}, &models.Setting{},
 	))
 
-	svc, err := auth.NewService(auth.Config{
+	authCfg := auth.Config{
 		DB:                   db,
 		JWTSecret:            "test-secret-key-at-least-32-bytes",
 		JWTIssuer:            "test",
@@ -73,7 +80,11 @@ func startAuthGateServer(t *testing.T) *authGateServer {
 		PasswordMinLength:    8,
 		Enabled:              true,
 		DeviceAuthEnabled:    true,
-	})
+	}
+	if configure != nil {
+		configure(&authCfg)
+	}
+	svc, err := auth.NewService(authCfg)
 	require.NoError(t, err)
 	require.NoError(t, svc.EnsureDefaultAdmin(context.Background(), authGateAdminEmail, authGateAdminPassword))
 
