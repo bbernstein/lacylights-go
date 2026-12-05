@@ -1004,7 +1004,7 @@ func TestSetArtNetEnabled_Enable(t *testing.T) {
 	}
 
 	// Save a broadcast address setting
-	_, err = resolver.SettingRepo.Upsert(context.Background(), "artnet_broadcast_address", "192.168.1.255")
+	_, err = resolver.SettingRepo.Upsert(context.Background(), "artnet_broadcast_address", "127.0.0.1")
 	if err != nil {
 		t.Fatalf("Failed to save broadcast address: %v", err)
 	}
@@ -1033,8 +1033,8 @@ func TestSetArtNetEnabled_Enable(t *testing.T) {
 		t.Errorf("Expected enabled=true after enable, got %v", enableResp.SetArtNetEnabled.Enabled)
 	}
 
-	if enableResp.SetArtNetEnabled.BroadcastAddress != "192.168.1.255" {
-		t.Errorf("Expected broadcastAddress='192.168.1.255', got %v", enableResp.SetArtNetEnabled.BroadcastAddress)
+	if enableResp.SetArtNetEnabled.BroadcastAddress != "127.0.0.1" {
+		t.Errorf("Expected broadcastAddress='127.0.0.1', got %v", enableResp.SetArtNetEnabled.BroadcastAddress)
 	}
 
 	// Verify DMX service is enabled
