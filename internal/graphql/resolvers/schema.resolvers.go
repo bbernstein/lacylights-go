@@ -4475,6 +4475,11 @@ func (r *mutationResolver) UpdateSetting(ctx context.Context, input generated.Up
 
 // UpdateFadeUpdateRate is the resolver for the updateFadeUpdateRate field.
 func (r *mutationResolver) UpdateFadeUpdateRate(ctx context.Context, rateHz int) (bool, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return false, err
+	}
+
 	// Validate the rate
 	if rateHz < 1 || rateHz > 240 {
 		return false, fmt.Errorf("fade update rate must be between 1 and 240 Hz")
@@ -4499,12 +4504,18 @@ func (r *mutationResolver) UpdateFadeUpdateRate(ctx context.Context, rateHz int)
 // When enabling, restores ArtNet transmission with the saved broadcast address.
 // When the server runs with ARTNET_ENABLED=false (hard off), enabling returns
 // dmx.ErrArtNetHardOff and changes nothing; disabling still works.
+// Admin only when auth is enabled.
 //
 // Note on fade behavior:
 // - With fadeTime > 0: Uses FadeEngine.FadeToBlack() for a gradual, smooth transition
 // - Without fadeTime: Uses DMXService.FadeToBlack() for an instant blackout
 // The mutation returns immediately; fade completion happens asynchronously.
 func (r *mutationResolver) SetArtNetEnabled(ctx context.Context, enabled bool, fadeTime *float64) (*generated.ArtNetStatus, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
+
 	// Validate fadeTime if provided
 	if fadeTime != nil && (*fadeTime < 0 || *fadeTime > 60) {
 		return nil, fmt.Errorf("fadeTime must be between 0 and 60 seconds")
@@ -4570,6 +4581,10 @@ func (r *mutationResolver) SetArtNetEnabled(ctx context.Context, enabled bool, f
 
 // ConnectWiFi is the resolver for the connectWiFi field.
 func (r *mutationResolver) ConnectWiFi(ctx context.Context, ssid string, password *string) (*generated.WiFiConnectionResult, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	result, err := r.WiFiService.ConnectToNetwork(ctx, ssid, password)
 	if err != nil {
 		return nil, err
@@ -4583,6 +4598,10 @@ func (r *mutationResolver) ConnectWiFi(ctx context.Context, ssid string, passwor
 
 // DisconnectWiFi is the resolver for the disconnectWiFi field.
 func (r *mutationResolver) DisconnectWiFi(ctx context.Context) (*generated.WiFiConnectionResult, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	result, err := r.WiFiService.Disconnect(ctx)
 	if err != nil {
 		return nil, err
@@ -4596,6 +4615,10 @@ func (r *mutationResolver) DisconnectWiFi(ctx context.Context) (*generated.WiFiC
 
 // SetWiFiEnabled is the resolver for the setWiFiEnabled field.
 func (r *mutationResolver) SetWiFiEnabled(ctx context.Context, enabled bool) (*generated.WiFiStatus, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	status, err := r.WiFiService.SetWiFiEnabled(ctx, enabled)
 	if err != nil {
 		return nil, err
@@ -4605,11 +4628,19 @@ func (r *mutationResolver) SetWiFiEnabled(ctx context.Context, enabled bool) (*g
 
 // ForgetWiFiNetwork is the resolver for the forgetWiFiNetwork field.
 func (r *mutationResolver) ForgetWiFiNetwork(ctx context.Context, ssid string) (bool, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return false, err
+	}
 	return r.WiFiService.ForgetNetwork(ctx, ssid)
 }
 
 // StartAPMode is the resolver for the startAPMode field.
 func (r *mutationResolver) StartAPMode(ctx context.Context) (*generated.WiFiModeResult, error) {
+	// Admin, or a program on this host such as the Pi's Wi-Fi recovery scripts.
+	if err := r.requireAdminOrDirectLoopback(ctx); err != nil {
+		return nil, err
+	}
 	result, err := r.WiFiService.StartAPMode(ctx)
 	if err != nil {
 		return nil, err
@@ -4624,6 +4655,10 @@ func (r *mutationResolver) StartAPMode(ctx context.Context) (*generated.WiFiMode
 
 // StopAPMode is the resolver for the stopAPMode field.
 func (r *mutationResolver) StopAPMode(ctx context.Context, connectToSsid *string) (*generated.WiFiModeResult, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	result, err := r.WiFiService.StopAPMode(ctx, connectToSsid)
 	if err != nil {
 		return nil, err
@@ -4638,6 +4673,10 @@ func (r *mutationResolver) StopAPMode(ctx context.Context, connectToSsid *string
 
 // ResetAPTimeout is the resolver for the resetAPTimeout field.
 func (r *mutationResolver) ResetAPTimeout(ctx context.Context) (bool, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return false, err
+	}
 	return r.WiFiService.ResetAPTimeout(ctx)
 }
 

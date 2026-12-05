@@ -2902,18 +2902,30 @@ type Mutation {
   # Settings
   "Admin only when authentication is enabled."
   updateSetting(input: UpdateSettingInput!): Setting!
+  "Admin only when authentication is enabled."
   updateFadeUpdateRate(rateHz: Int!): Boolean!
 
   # Art-Net Control
+  "Admin only when authentication is enabled."
   setArtNetEnabled(enabled: Boolean!, fadeTime: Float): ArtNetStatus!
 
   # WiFi Configuration
+  "Admin only when authentication is enabled."
   connectWiFi(ssid: String!, password: String): WiFiConnectionResult!
+  "Admin only when authentication is enabled."
   disconnectWiFi: WiFiConnectionResult!
+  "Admin only when authentication is enabled."
   setWiFiEnabled(enabled: Boolean!): WiFiStatus!
+  "Admin only when authentication is enabled."
   forgetWiFiNetwork(ssid: String!): Boolean!
+  """
+  Admin only when authentication is enabled, except a direct request from a
+  program on this host (the Pi's Wi-Fi recovery scripts).
+  """
   startAPMode: WiFiModeResult!
+  "Admin only when authentication is enabled."
   stopAPMode(connectToSSID: String): WiFiModeResult!
+  "Admin only when authentication is enabled."
   resetAPTimeout: Boolean!
 
   # Version Management

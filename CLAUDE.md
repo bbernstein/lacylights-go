@@ -140,6 +140,16 @@ nothing. The code is in `internal/graphql/resolvers/auth_gate.go`. `newGraphQLSe
   `internal/graphql/resolvers/testdata/auth_gate_root_fields.txt`, normally `authenticated`. Open a
   field only if a client needs it before login, and then change the map and that line together.
 - **Resolvers still do their own access checks** (project, group, admin). The gate replaces none of them.
+- **Host-wide settings are admin-only** when auth is on: `updateFadeUpdateRate`, `setArtNetEnabled`,
+  `connectWiFi`, `disconnectWiFi`, `setWiFiEnabled`, `forgetWiFiNetwork`, `stopAPMode` and
+  `resetAPTimeout` call `requireAdmin`. `startAPMode` uses `requireAdminOrDirectLoopback`
+  (`server_settings_auth.go`): an admin, or a direct-loopback caller (the Pi's recovery scripts). Do not
+  give the loopback exception to any other mutation. Live output on the shared rig (`setChannelValue`,
+  `fadeToBlack`, `setGrandMaster`) is deliberately not admin-only. No Wi-Fi read is covered by this
+  rule: the queries `wifiStatus`, `wifiNetworks`, `savedWifiNetworks`, `wifiMode`, `apConfig` and
+  `apClients`, and the subscriptions `wifiStatusUpdated` and `wifiModeChanged` (go#164).
+  Tests: `server_settings_admin_test.go`.
+  Wi-Fi/AP tests must install the stub executor (`useStubWiFi`) first.
 - **Why a `FieldInterceptor`** and not `AroundRootFields`: gqlgen's generated `_Subscription` never
   calls root-field interceptors, so subscriptions would not be checked. The gate matches the schema
   field name, never the alias.
