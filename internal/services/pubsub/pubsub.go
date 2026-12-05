@@ -2,6 +2,8 @@
 package pubsub
 
 import (
+	"slices"
+	"strconv"
 	"sync"
 )
 
@@ -27,6 +29,9 @@ const (
 
 // Subscriber represents a subscription channel.
 type Subscriber struct {
+	// ID is a label that is unique within one PubSub. Nothing matches on it:
+	// Unsubscribe matches the exact *Subscriber pointer, so two subscribers
+	// with the same ID can never remove each other.
 	ID      string
 	Topic   Topic
 	Filter  string // Optional filter value (e.g., projectId, universe)
@@ -54,7 +59,7 @@ func (ps *PubSub) Subscribe(topic Topic, filter string, bufferSize int) *Subscri
 
 	ps.nextID++
 	sub := &Subscriber{
-		ID:      string(rune(ps.nextID)),
+		ID:      strconv.Itoa(ps.nextID),
 		Topic:   topic,
 		Filter:  filter,
 		Channel: make(chan interface{}, bufferSize),
@@ -64,18 +69,24 @@ func (ps *PubSub) Subscribe(topic Topic, filter string, bufferSize int) *Subscri
 	return sub
 }
 
-// Unsubscribe removes a subscription.
+// Unsubscribe removes a subscription and closes its channel. It matches the
+// exact *Subscriber returned by Subscribe; calling it again, with nil, or with
+// a subscriber this PubSub does not hold, does nothing.
 func (ps *PubSub) Unsubscribe(sub *Subscriber) {
+	if sub == nil {
+		return
+	}
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 
 	subs := ps.subscribers[sub.Topic]
 	for i, s := range subs {
-		if s.ID == sub.ID {
+		if s == sub {
 			// Close the channel
 			close(s.Channel)
-			// Remove from slice
-			ps.subscribers[sub.Topic] = append(subs[:i], subs[i+1:]...)
+			// Remove from slice. slices.Delete also clears the freed slot at
+			// the end, so the removed subscriber can be garbage-collected.
+			ps.subscribers[sub.Topic] = slices.Delete(subs, i, i+1)
 			return
 		}
 	}

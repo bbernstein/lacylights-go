@@ -343,3 +343,120 @@ func TestTopicConstants(t *testing.T) {
 		seen[topic] = true
 	}
 }
+
+// TestSubscribe_IDsStayUniquePastRuneRange: IDs are the decimal counter, so
+// they never collapse into one character (55296 is the first number that did).
+func TestSubscribe_IDsStayUniquePastRuneRange(t *testing.T) {
+	ps := New()
+	ps.nextID = 55295
+	first := ps.Subscribe(TopicDMXOutput, "", 1)
+	second := ps.Subscribe(TopicDMXOutput, "", 1)
+	if first.ID != "55296" || second.ID != "55297" {
+		t.Fatalf("IDs = %q, %q; want 55296, 55297", first.ID, second.ID)
+	}
+}
+
+// TestUnsubscribe_SharedIDRemovesOnlyThatSubscriber: Unsubscribe removes the
+// subscriber it is given, even when an earlier one has the same ID.
+func TestUnsubscribe_SharedIDRemovesOnlyThatSubscriber(t *testing.T) {
+	ps := New()
+	keep := ps.Subscribe(TopicDMXOutput, "", 1)
+	leave := ps.Subscribe(TopicDMXOutput, "", 1)
+	keep.ID, leave.ID = "same", "same"
+
+	ps.Unsubscribe(leave)
+
+	if count := ps.SubscriberCount(TopicDMXOutput); count != 1 {
+		t.Fatalf("count = %d, want 1", count)
+	}
+	// Non-blocking receives: on the old code the wrong channel is closed, so a
+	// plain receive here would hang instead of failing.
+	select {
+	case _, ok := <-leave.Channel:
+		if ok {
+			t.Fatal("leave channel got a message, want it closed")
+		}
+	default:
+		t.Fatal("leave channel should be closed, but it is still open")
+	}
+
+	ps.Publish(TopicDMXOutput, "", "hello")
+	select {
+	case msg, ok := <-keep.Channel:
+		if !ok || msg != "hello" {
+			t.Fatalf("keep got (%v, %v), want (hello, true)", msg, ok)
+		}
+	default:
+		t.Fatal("keep got no message")
+	}
+}
+
+// TestUnsubscribe_RepeatIsNoOp: a second Unsubscribe of the same subscriber does
+// nothing, even when another subscriber shares its ID.
+func TestUnsubscribe_RepeatIsNoOp(t *testing.T) {
+	ps := New()
+	leave := ps.Subscribe(TopicDMXOutput, "", 1)
+	keep := ps.Subscribe(TopicDMXOutput, "", 1)
+	keep.ID = leave.ID
+
+	ps.Unsubscribe(leave)
+	ps.Unsubscribe(leave) // must not panic and must not touch keep
+
+	if count := ps.SubscriberCount(TopicDMXOutput); count != 1 {
+		t.Fatalf("count = %d, want 1", count)
+	}
+	ps.Publish(TopicDMXOutput, "", "hello")
+	select {
+	case msg, ok := <-keep.Channel:
+		if !ok || msg != "hello" {
+			t.Fatalf("keep got (%v, %v), want (hello, true)", msg, ok)
+		}
+	default:
+		t.Fatal("keep got no message")
+	}
+}
+
+// TestUnsubscribe_ClearsFreedSlot: Unsubscribe does not leave the removed
+// subscriber in the unused end of the topic's slice. If it did, the subscriber
+// and its buffered channel could not be freed until a later Subscribe on that
+// topic happened to overwrite the slot.
+func TestUnsubscribe_ClearsFreedSlot(t *testing.T) {
+	ps := New()
+	first := ps.Subscribe(TopicDMXOutput, "", 1)
+	last := ps.Subscribe(TopicDMXOutput, "", 1)
+
+	ps.Unsubscribe(last)
+
+	subs := ps.subscribers[TopicDMXOutput]
+	if len(subs) != 1 || subs[0] != first {
+		t.Fatalf("subscribers = %v, want only the first one", subs)
+	}
+	for i, s := range subs[len(subs):cap(subs)] {
+		if s != nil {
+			t.Fatalf("unused slot %d still holds subscriber %q, want nil", len(subs)+i, s.ID)
+		}
+	}
+}
+
+// TestUnsubscribe_NilIsNoOp checks that Unsubscribe(nil) does nothing, as its
+// doc comment promises, instead of panicking, and that it leaves other
+// subscribers alone.
+func TestUnsubscribe_NilIsNoOp(t *testing.T) {
+	ps := New()
+	keep := ps.Subscribe(TopicDMXOutput, "", 1)
+
+	ps.Unsubscribe(nil)
+
+	if got := ps.SubscriberCount(TopicDMXOutput); got != 1 {
+		t.Fatalf("SubscriberCount = %d, want 1", got)
+	}
+	ps.Publish(TopicDMXOutput, "", "still-open")
+	select {
+	case msg, ok := <-keep.Channel:
+		if !ok || msg != "still-open" {
+			t.Fatalf("got (%v, %v), want (\"still-open\", true)", msg, ok)
+		}
+	default:
+		t.Fatal("kept subscriber did not get the message")
+	}
+}
