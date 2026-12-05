@@ -88,6 +88,8 @@ func TestTenantAccess_EntityHelpers(t *testing.T) {
 			})
 			t.Run("auth_off", func(t *testing.T) {
 				assert.NoError(t, off.check(w2.anon, h.id(w2.t1.rows)))
+				// A real auth-off install has no groups at all.
+				assert.NoError(t, off.check(w2.anon, h.id(w2.orphan)))
 				assert.NoError(t, off.check(w2.anon, "missing-id"))
 			})
 		})

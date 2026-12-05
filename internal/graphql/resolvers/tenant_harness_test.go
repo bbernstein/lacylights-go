@@ -276,6 +276,10 @@ type crossTenantIdentity struct {
 	onOrphan func(c crossTenantCase) string
 }
 
+// The device identities carry no permission, so they act like a READ_WRITE
+// device: the helpers check group membership only. READ_ONLY devices are not
+// enforced yet (go#134, decision 29A); that change adds a read-only device
+// identity that must be refused on Mutation rows.
 func crossTenantIdentities() []crossTenantIdentity {
 	allowed := func(crossTenantCase) string { return expectAllowed }
 	outsider := func(c crossTenantCase) string { return c.outsider.expect() }
@@ -314,9 +318,9 @@ func tenantSideNamed(w *tenantWorld, name string) *tenantSide {
 
 // crossTenantProblems runs c for every identity, in both directions between
 // the two tenants with auth on, on the project with no group (side
-// "orphan"), and as an anonymous caller with auth off. It returns one line
-// per call whose result is not the expected one; each line starts with
-// "<identity> on <owner side>".
+// "orphan"), and as an anonymous caller with auth off (on t1 and on the
+// orphan). It returns one line per call whose result is not the expected
+// one; each line starts with "<identity> on <owner side>".
 func crossTenantProblems(t *testing.T, c crossTenantCase) []string {
 	t.Helper()
 	worlds := map[bool]*tenantWorld{}
@@ -358,8 +362,14 @@ func crossTenantProblems(t *testing.T, c crossTenantCase) []string {
 		run(w, id.label, "orphan", id.ctx(w, w.t1, w.t2), w.orphan, id.onOrphan(c))
 	}
 
+	// Auth off: everything is allowed, including the project with no group.
+	// On a real auth-off install no project has a group, so a check that
+	// refuses a groupless project before it looks at auth would refuse
+	// everything there.
 	w := world(false)
 	run(w, "auth-off-anon", "t1", w.anon, w.t1.rows, expectAllowed)
+	w = world(false)
+	run(w, "auth-off-anon", "orphan", w.anon, w.orphan, expectAllowed)
 	return problems
 }
 
@@ -611,6 +621,26 @@ func TestCrossTenant_RunnerCatchesLeaks(t *testing.T) {
 		}
 		assert.Contains(t, strings.Join(problems, "\n"), "admin on orphan",
 			"an admin refused on the project with no group must be reported")
+	})
+
+	t.Run("refuses_groupless_with_auth_off", func(t *testing.T) {
+		// Right with auth on, but refuses a project with no group to a
+		// caller with no identity, so with auth off it refuses the orphan.
+		problems := crossTenantProblems(t, crossTenantCase{
+			field:    "selftest.refuses_groupless_with_auth_off",
+			outsider: outcomeDenied,
+			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
+				if err := w.r.ensureProjectAccess(ctx, rows.project.ID); err != nil {
+					return nil, err
+				}
+				if rows.project.GroupID == nil && !middleware.IsAuthenticated(ctx) {
+					return nil, ErrNotAuthorized
+				}
+				return rows.look, nil
+			},
+		})
+		require.Len(t, problems, 1, "want one problem, got %q", problems)
+		assert.True(t, hasProblemOn(problems, "auth-off-anon", "orphan"), "want a problem for auth-off-anon on orphan, got %q", problems)
 	})
 
 	t.Run("clears_members_then_refuses", func(t *testing.T) {

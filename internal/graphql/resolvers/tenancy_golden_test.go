@@ -54,11 +54,16 @@ package resolvers
 //     must end at a field whose type is ID;
 //   - every ID path of the field's arguments, at any depth, must be listed;
 //   - an argument named like a row ID (id, ids, a tenancyArgEntities name,
-//     or a name ending in Id or Ids) must be typed ID, and a field outside
-//     project(...) must not take a project's row (see
-//     TestTenancy_OnlyProjectFieldsTakeProjectRows);
+//     or a name ending in Id, Ids, ID or IDs, but not SSID or SSIDs) must be
+//     typed ID, and a field outside project(...) must not take a project's
+//     row (see TestTenancy_OnlyProjectFieldsTakeProjectRows);
+//   - at least one ref must name a project's row: a line whose refs are all
+//     library or userGroup gives the later check no project to look at;
 //   - a ref whose path ends in bare id or ids names the entity in the field
-//     name (deleteCue takes a cue; see tenancyBareIDEntity);
+//     name (deleteCue takes a cue; see tenancyBareIDEntity). When the bare
+//     id sits inside an input object (input.id), the input type's name must
+//     name the same entity (UpdateFixtureGroupInput), or the ref needs a
+//     tenancyNestedBareIDOverrides entry;
 //   - <entity> is one of tenancyEntities. "scope" is the look, cue list or
 //     look board chosen by another argument; "library" is a fixture
 //     definition or mode ID; "userGroup" is a user group ID and is used only
@@ -282,6 +287,11 @@ func parseTenancyLine(line string) (key string, class tenancyClass, err error) {
 		paths[path] = true
 		prev = raw
 		refs = append(refs, tenancyRef{entity: entity, path: path})
+	}
+	if !slices.ContainsFunc(refs, func(ref tenancyRef) bool {
+		return ref.entity != "library" && ref.entity != "userGroup"
+	}) {
+		return "", tenancyClass{}, fmt.Errorf("line %q: project needs at least one ref to a project's row, not only library or userGroup", line)
 	}
 	return key, tenancyClass{name: name, refs: refs}, nil
 }
@@ -583,6 +593,8 @@ func TestTenancy_ParseLine(t *testing.T) {
 		{"space inside parens", "Query.x project(look:a, look:b)"},
 		{"missing close paren", "Query.x project(look:a"},
 		{"text after close paren", "Query.x project(look:a)x"},
+		{"only a library ref", "Query.x project(library:definitionId)"},
+		{"only library and userGroup refs", "Query.x project(library:modeId,userGroup:groupId)"},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
@@ -689,6 +701,20 @@ func TestTenancy_ProjectRefsAreComplete(t *testing.T) {
 var tenancyBareIDOverrides = map[string]string{
 	// The id is the effect channel to remove, not the effect fixture.
 	"Mutation.removeChannelFromEffectFixture": "effectChannel",
+}
+
+// tenancyNestedBareIDOverrides gives the entity of a bare id or ids that sits
+// inside an input object, keyed "<field key> <path>", when the input type's
+// name does not name the same entity as the field (for example a cue effect
+// id inside a cue's input). Each entry must be used. It is empty today: every
+// nested bare id is in an input type named after the field's entity.
+var tenancyNestedBareIDOverrides = map[string]string{}
+
+// tenancyBareIDEntityFromType returns the entity an input type's name names,
+// with the same whole-word rule as tenancyBareIDEntityFromName:
+// UpdateFixtureGroupInput gives fixtureGroup.
+func tenancyBareIDEntityFromType(typeName string) string {
+	return tenancyBareIDEntityFromName("Input." + typeName)
 }
 
 // tenancyBareIDEntity returns the entity a bare id or ids ref of the field key
@@ -798,6 +824,16 @@ func TestTenancy_BareIDEntity(t *testing.T) {
 		assert.Equal(t, want, tenancyBareIDEntityFromName(key), key)
 	}
 	assert.Equal(t, []string{"delete", "cue", "list"}, tenancyCamelWords("deleteCueList"))
+
+	// Input type names use the same rule.
+	for typeName, want := range map[string]string{
+		"UpdateFixtureGroupInput": "fixtureGroup",
+		"UpdateCueInput":          "cue",
+		"CueEffectInput":          "",
+		"BulkThingInput":          "",
+	} {
+		assert.Equal(t, want, tenancyBareIDEntityFromType(typeName), typeName)
+	}
 }
 
 func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
@@ -807,6 +843,7 @@ func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
 
 	var userGroupRefs []string
 	usedOverrides := make(map[string]bool)
+	usedNested := make(map[string]bool)
 	for _, key := range tenancyKeysOfClass(classes, tenancyProject) {
 		def := fields[key]
 		if def == nil {
@@ -832,10 +869,22 @@ func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
 				if _, over := tenancyBareIDOverrides[key]; over {
 					usedOverrides[key] = true
 				}
+				if nested, over := tenancyNestedBareIDOverrides[key+" "+ref.path]; over {
+					usedNested[key+" "+ref.path] = true
+					want, ok = nested, true
+					break
+				}
 				if !assert.NotEmpty(t, want, "%s: ref %s: the field name names no entity, or two side by side; add %s to tenancyBareIDOverrides", key, ref, key) {
 					continue
 				}
 				ok = true
+				// Inside an input object the input type says better which
+				// row the id is, so it must agree with the field name.
+				if parent != "" && !assert.Equal(t, want, tenancyBareIDEntityFromType(parent),
+					"%s: ref %s: the input type %s does not name a %s; add \"%s %s\" to tenancyNestedBareIDOverrides",
+					key, ref, parent, want, key, ref.path) {
+					continue
+				}
 			}
 			if !assert.True(t, ok, "%s: ref %s: add %s to tenancyArgEntities", key, ref, last) {
 				continue
@@ -847,6 +896,9 @@ func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
 		assert.True(t, usedOverrides[key], "tenancyBareIDOverrides entry %q is not used by a bare id or ids ref; remove it", key)
 		assert.NotEqual(t, tenancyBareIDEntityFromName(key), tenancyBareIDOverrides[key],
 			"tenancyBareIDOverrides entry %q is the same as the field name gives; remove it", key)
+	}
+	for _, key := range slices.Sorted(maps.Keys(tenancyNestedBareIDOverrides)) {
+		assert.True(t, usedNested[key], "tenancyNestedBareIDOverrides entry %q is not used by a nested bare id or ids ref; remove it", key)
 	}
 	assert.Equal(t, []string{"Mutation.updateProject userGroup:input.groupId"}, userGroupRefs,
 		"userGroup is only for Mutation.updateProject's input.groupId")
