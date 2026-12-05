@@ -301,6 +301,7 @@ The fade engine (`internal/services/fade/`) handles smooth DMX transitions:
 | `OFL_CACHE_PATH` | `./.ofl-cache` | Path to the OFL fixture cache directory |
 | `NON_INTERACTIVE` | `false` | Disable interactive prompts (CI/Docker) |
 | `AUTH_ENABLED` | `false` | Enable authentication (default: false for easy onboarding); when true, GraphQL root fields require authentication except a short pre-auth list |
+| `AUTH_ALLOW_REGISTRATION` | `true` | Allow self sign-up through `Mutation.register`; `false` (or an unrecognized value) refuses it with `auth.ErrRegistrationDisabled` before any lookup or write |
 | `DEFAULT_ADMIN_EMAIL` | `admin@lacylights.local` | Default admin email (used when auth first enabled) |
 | `DEFAULT_ADMIN_PASSWORD` | (required when AUTH_ENABLED) | Default admin password |
 | `JWT_SECRET` | (auto-generated) | Secret key for signing JWTs |
