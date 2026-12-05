@@ -38,6 +38,7 @@ package resolvers
 //
 // A project(...) class lists refs, each "<entity>:<path>":
 //   - no spaces; refs separated by ","; refs sorted byte-wise and unique;
+//   - each path appears in only one ref, so it names exactly one entity;
 //   - <path> is an argument name followed by "."-separated input object
 //     field names (lists are walked through, with no [] notation), and it
 //     must end at a field whose type is ID;
@@ -217,6 +218,7 @@ func parseTenancyLine(line string) (key string, class tenancyClass, err error) {
 	}
 	var refs []tenancyRef
 	var prev string
+	paths := make(map[string]bool)
 	for _, raw := range strings.Split(inner, ",") {
 		entity, path, ok := strings.Cut(raw, ":")
 		if !ok || entity == "" || path == "" {
@@ -234,6 +236,10 @@ func parseTenancyLine(line string) (key string, class tenancyClass, err error) {
 		case raw < prev:
 			return "", tenancyClass{}, fmt.Errorf("line %q: refs must be sorted (%q before %q)", line, raw, prev)
 		}
+		if paths[path] {
+			return "", tenancyClass{}, fmt.Errorf("line %q: path %q is listed with more than one entity", line, path)
+		}
+		paths[path] = true
 		prev = raw
 		refs = append(refs, tenancyRef{entity: entity, path: path})
 	}
@@ -377,6 +383,7 @@ func TestTenancy_ParseLine(t *testing.T) {
 		{"ref with empty segment", "Query.x project(look:input..id)"},
 		{"unsorted refs", "Query.x project(look:b,look:a)"},
 		{"duplicate ref", "Query.x project(look:a,look:a)"},
+		{"one path, two entities", "Query.x project(cue:id,look:id)"},
 		{"space inside parens", "Query.x project(look:a, look:b)"},
 		{"missing close paren", "Query.x project(look:a"},
 		{"text after close paren", "Query.x project(look:a)x"},
