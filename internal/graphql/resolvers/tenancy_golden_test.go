@@ -160,8 +160,9 @@ var tenancyTodoFields = []string{
 
 // tenancyArgEntities gives the entity a ref must use when its path ends in one
 // of these names. Bare id and ids are checked by field name instead (see
-// tenancyBareIDEntity), and groupId is handled by tenancyGroupIDEntity. A ref whose path ends in any other name
-// fails TestTenancy_RefEntityMatchesArgName until the name is added here.
+// tenancyBareIDEntity), and groupId is listed in tenancyProjectGroupIDs. A
+// ref whose path ends in any other name fails
+// TestTenancy_RefEntityMatchesArgName until the name is added here.
 // Outside project(...) lines, TestTenancy_OnlyProjectFieldsTakeProjectRows
 // uses this map to find arguments that name a project's row, and fails on an
 // ID path whose name is in neither this map nor tenancyNonProjectIDNames.
@@ -209,19 +210,19 @@ var tenancyNonProjectIDNames = map[string]string{
 	"invitationId":  "a group invitation",
 }
 
-// tenancyGroupIDEntity is the entity for a path ending in groupId inside a
-// project(...) class. parent is the input object that holds it ("" for a
-// field argument). It is only used for project(...) lines: fields that take a
-// user group's groupId (approveDevice, inviteToGroup, addUserToGroup and the
-// like) are classed admin or group, so they never reach it. Among
-// project(...) fields, only CreateProjectInput's groupId (Mutation.updateProject)
-// names a user group; every other groupId names a fixture group. A new
-// project(...) field that takes a user group's groupId must add its case here.
-func tenancyGroupIDEntity(parent string) string {
-	if parent == "CreateProjectInput" {
-		return "userGroup"
-	}
-	return "fixtureGroup"
+// tenancyProjectGroupIDs gives the entity of every groupId ref in a
+// project(...) line, keyed "<field> <path>". The name groupId can mean a
+// fixture group or a user group, and the argument's place does not tell them
+// apart (addFixturesToGroup's top-level groupId is a fixture group), so each
+// one is written down here. A new groupId in a project(...) line fails
+// TestTenancy_RefEntityMatchesArgName until it is added, and an entry no ref
+// uses fails too. groupId outside project(...) lines is listed in
+// tenancyNotProjectRows instead.
+var tenancyProjectGroupIDs = map[string]string{
+	"Mutation.addFixturesToGroup groupId":           "fixtureGroup",
+	"Mutation.removeFixturesFromGroup groupId":      "fixtureGroup",
+	"Mutation.reorderFixturesInGroup input.groupId": "fixtureGroup",
+	"Mutation.updateProject input.groupId":          "userGroup", // moves the project to another user group
 }
 
 // tenancyRef is one "<entity>:<path>" ref of a project(...) class.
@@ -844,6 +845,7 @@ func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
 	var userGroupRefs []string
 	usedOverrides := make(map[string]bool)
 	usedNested := make(map[string]bool)
+	usedGroupIDs := make(map[string]bool)
 	for _, key := range tenancyKeysOfClass(classes, tenancyProject) {
 		def := fields[key]
 		if def == nil {
@@ -861,7 +863,13 @@ func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
 			want, ok := tenancyArgEntities[last]
 			switch last {
 			case "groupId":
-				want, ok = tenancyGroupIDEntity(parent), true
+				// groupId can be a fixture group or a user group, so each
+				// one is written down.
+				want, ok = tenancyProjectGroupIDs[key+" "+ref.path]
+				if !assert.True(t, ok, "%s: ref %s: add \"%s %s\" to tenancyProjectGroupIDs, as fixtureGroup or userGroup", key, ref, key, ref.path) {
+					continue
+				}
+				usedGroupIDs[key+" "+ref.path] = true
 			case "id", "ids":
 				// The name "id" does not say which row it is, so the
 				// field name does: deleteCue takes a cue.
@@ -899,6 +907,9 @@ func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
 	}
 	for _, key := range slices.Sorted(maps.Keys(tenancyNestedBareIDOverrides)) {
 		assert.True(t, usedNested[key], "tenancyNestedBareIDOverrides entry %q is not used by a nested bare id or ids ref; remove it", key)
+	}
+	for _, key := range slices.Sorted(maps.Keys(tenancyProjectGroupIDs)) {
+		assert.True(t, usedGroupIDs[key], "tenancyProjectGroupIDs entry %q is not used by a groupId ref in a project(...) line; remove it", key)
 	}
 	assert.Equal(t, []string{"Mutation.updateProject userGroup:input.groupId"}, userGroupRefs,
 		"userGroup is only for Mutation.updateProject's input.groupId")
