@@ -3,10 +3,14 @@ package resolvers
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/bbernstein/lacylights-go/internal/graphql/generated"
+	"github.com/bbernstein/lacylights-go/internal/services/export"
 	exporttables "github.com/bbernstein/lacylights-go/internal/services/export_tables"
+	"github.com/bbernstein/lacylights-go/internal/services/version"
 )
 
 // Shared implementations of the project export operations. Each is exposed
@@ -108,6 +112,31 @@ func (r *Resolver) checkProjectExportSize(kind string, size int) error {
 	return nil
 }
 
+// exportMetadataFor returns the metadata block for a JSON project export,
+// built from the export options: the caller's description (kept exactly as
+// typed, not trimmed), the export time in UTC (RFC 3339) and the server
+// version. "Exactly as typed" holds for the decoded value: like every other
+// string in the export, the raw JSON file shows &, < and > as \u0026,
+// \u003c and \u003e (Go's default JSON escaping), and any JSON parser
+// turns them back. It returns nil when the caller gave no description, or
+// gave null, an empty string or only spaces, so exports without a
+// description stay exactly as they were (no "metadata" key at all).
+func exportMetadataFor(options *generated.ExportOptionsInput, now time.Time) *export.ExportMetadata {
+	if options == nil {
+		return nil
+	}
+	v := options.Description.Value()
+	if v == nil || strings.TrimSpace(*v) == "" {
+		return nil
+	}
+	d := *v // copy, so the result does not share the caller's string
+	return &export.ExportMetadata{
+		ExportedAt:        now.UTC().Format(time.RFC3339),
+		LacyLightsVersion: version.GetBuildInfo().Version,
+		Description:       &d,
+	}
+}
+
 // exportProjectJSON exports a project as LacyLights JSON.
 func (r *Resolver) exportProjectJSON(ctx context.Context, projectID string, options *generated.ExportOptionsInput) (*generated.ExportResult, error) {
 	if err := r.ensureProjectAccess(ctx, projectID); err != nil {
@@ -151,6 +180,11 @@ func (r *Resolver) exportProjectJSON(ctx context.Context, projectID string, opti
 	}
 	if exported == nil {
 		return nil, fmt.Errorf("project not found: %s", projectID)
+	}
+
+	// The description goes in before encoding so the size limit counts it.
+	if md := exportMetadataFor(options, time.Now()); md != nil {
+		exported.Metadata = md
 	}
 
 	// Convert to JSON
