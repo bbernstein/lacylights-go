@@ -116,6 +116,8 @@ func (s *Service) IsDeviceAuthEnabled() bool {
 }
 
 // IsRegistrationAllowed returns whether self sign-up (Register) is allowed.
+// No server code calls it yet. It is kept for the planned follow-up that
+// lets the login screen read the setting (authSettings.allowRegistration).
 func (s *Service) IsRegistrationAllowed() bool {
 	return !s.registrationDisabled
 }
