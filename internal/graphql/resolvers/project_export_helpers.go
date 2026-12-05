@@ -179,6 +179,11 @@ func (r *Resolver) exportProjectJSON(ctx context.Context, projectID string, opti
 		return nil, fmt.Errorf("project not found: %s", projectID)
 	}
 
+	// The description goes in before encoding so the size limit counts it.
+	if md := exportMetadataFor(options, time.Now()); md != nil {
+		exported.Metadata = md
+	}
+
 	// Convert to JSON
 	jsonContent, err := exported.ToJSON()
 	if err != nil {
