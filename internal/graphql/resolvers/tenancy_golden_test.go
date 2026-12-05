@@ -20,7 +20,8 @@ package resolvers
 //   - admin: system admin only. This includes host-wide settings, Wi-Fi and
 //     access point control, Art-Net, the fade update rate, software updates
 //     and fixture library edits and deletes. Mutation.startAPMode is admin but
-//     is also open to callers on this host (directLoopbackRootFields).
+//     is also open, with no identity, to callers on this host
+//     (directLoopbackRootFields).
 //   - group: acts on a user group named by an argument, returns only rows
 //     from the caller's groups, or creates a project in one of the caller's
 //     groups.
@@ -29,7 +30,10 @@ package resolvers
 //   - shared-rig: state of the one shared server and lighting rig: DMX
 //     output, blackout, grand master, fade to black, channel values, playback
 //     status, and server, network and Wi-Fi status and settings reads. Open
-//     to every signed-in identity.
+//     to every signed-in identity. Query.wifiStatus is shared-rig and is
+//     also open, with no identity, to callers on this host
+//     (directLoopbackRootFields). TestTenancy_DirectLoopbackFields fails
+//     when that list changes, so this note is kept up to date.
 //     Query.globalPlaybackStatus, Subscription.globalPlaybackStatusUpdated
 //     and Query.modulatorStatus are shared-rig on purpose (decision 33A):
 //     the rig plays one show at a time, so its status shows every signed-in
@@ -152,7 +156,8 @@ var tenancyTodoFields = []string{
 // handled by tenancyGroupIDEntity. A ref whose path ends in any other name
 // fails TestTenancy_RefEntityMatchesArgName until the name is added here.
 // Outside project(...) lines, TestTenancy_OnlyProjectFieldsTakeProjectRows
-// uses this map to find arguments that name a project's row.
+// uses this map to find arguments that name a project's row, and fails on an
+// ID path whose name is in neither this map nor tenancyNonProjectIDNames.
 var tenancyArgEntities = map[string]string{
 	"projectId":       "project",
 	"projectIds":      "project",
@@ -183,6 +188,18 @@ var tenancyArgEntities = map[string]string{
 	"definitionIds":   "library",
 	"modeId":          "library",
 	"scopeId":         "scope",
+}
+
+// tenancyNonProjectIDNames are argument names that always name a row that is
+// not a project's row. Outside project(...) lines, an ID path ending in one of
+// these names needs no tenancyNotProjectRows entry. groupId is not here: it
+// can name a user group or a fixture group, so each groupId outside
+// project(...) lines is listed in tenancyNotProjectRows.
+var tenancyNonProjectIDNames = map[string]string{
+	"userId":        "a user",
+	"defaultUserId": "a user",
+	"deviceId":      "a device",
+	"invitationId":  "a group invitation",
 }
 
 // tenancyGroupIDEntity is the entity for a path ending in groupId inside a
@@ -414,25 +431,36 @@ func tenancyMistypedIDPaths(schema *ast.Schema, def *ast.FieldDefinition) []stri
 }
 
 // tenancyNotProjectRows lists argument paths, outside project(...) lines, that
-// could name a project's row but do not: a name in tenancyArgEntities, or a
-// bare id or ids. Each entry says what the ID names. When a new field trips
+// could name a project's row but do not: a name in tenancyArgEntities, a bare
+// id or ids, a groupId, or a name the tests do not know yet. Each entry says
+// what the ID names. When a new field trips
 // TestTenancy_OnlyProjectFieldsTakeProjectRows and its ID is not a project's
 // row, add an entry here rather than renaming the argument.
 var tenancyNotProjectRows = map[string]bool{
-	"Mutation.deleteFixtureDefinition id": true, // a fixture library definition
-	"Mutation.deleteUser id":              true, // a user
-	"Mutation.deleteUserGroup id":         true, // a user group
-	"Mutation.revokeDevice id":            true, // a device
-	"Mutation.revokeSession sessionId":    true, // a sign-in session, not a preview session
-	"Mutation.updateDevice id":            true, // a device
-	"Mutation.updateFixtureDefinition id": true, // a fixture library definition
-	"Mutation.updateUser id":              true, // a user
-	"Mutation.updateUserGroup id":         true, // a user group
-	"Query.device id":                     true, // a device
-	"Query.fixtureDefinition id":          true, // a fixture library definition
-	"Query.fixtureDefinitionsByIds ids":   true, // fixture library definitions
-	"Query.user id":                       true, // a user
-	"Query.userGroup id":                  true, // a user group
+	"Mutation.addDeviceToGroup groupId":                  true, // a user group
+	"Mutation.addUserToGroup groupId":                    true, // a user group
+	"Mutation.approveDevice groupId":                     true, // a user group
+	"Mutation.bulkCreateProjects input.projects.groupId": true, // the user group of the new project
+	"Mutation.createProject input.groupId":               true, // the user group of the new project
+	"Mutation.deleteFixtureDefinition id":                true, // a fixture library definition
+	"Mutation.deleteUser id":                             true, // a user
+	"Mutation.deleteUserGroup id":                        true, // a user group
+	"Mutation.inviteToGroup groupId":                     true, // a user group
+	"Mutation.removeDeviceFromGroup groupId":             true, // a user group
+	"Mutation.removeUserFromGroup groupId":               true, // a user group
+	"Mutation.revokeDevice id":                           true, // a device
+	"Mutation.revokeSession sessionId":                   true, // a sign-in session, not a preview session
+	"Mutation.updateDevice id":                           true, // a device
+	"Mutation.updateFixtureDefinition id":                true, // a fixture library definition
+	"Mutation.updateGroupMemberRole groupId":             true, // a user group
+	"Mutation.updateUser id":                             true, // a user
+	"Mutation.updateUserGroup id":                        true, // a user group
+	"Query.device id":                                    true, // a device
+	"Query.fixtureDefinition id":                         true, // a fixture library definition
+	"Query.fixtureDefinitionsByIds ids":                  true, // fixture library definitions
+	"Query.groupInvitations groupId":                     true, // a user group
+	"Query.user id":                                      true, // a user
+	"Query.userGroup id":                                 true, // a user group
 }
 
 // tenancyBareIDPaths returns the sorted ID paths of def whose last segment is
@@ -449,10 +477,29 @@ func tenancyBareIDPaths(schema *ast.Schema, def *ast.FieldDefinition) []string {
 	return out
 }
 
+// tenancyOtherIDPaths returns the sorted ID paths of def whose last segment
+// is not id or ids and is in neither tenancyArgEntities nor
+// tenancyNonProjectIDNames: a groupId, or a name the tests do not know yet.
+// Outside project(...) lines each one must be listed in tenancyNotProjectRows,
+// so a new name like effectChannelId or a fixture group's groupId cannot pass
+// with no project check.
+func tenancyOtherIDPaths(schema *ast.Schema, def *ast.FieldDefinition) []string {
+	var out []string
+	for path := range tenancyIDPaths(schema, def) {
+		last := tenancyLastSegment(path)
+		_, known := tenancyArgEntities[last]
+		_, notProject := tenancyNonProjectIDNames[last]
+		if last != "id" && last != "ids" && !known && !notProject {
+			out = append(out, path)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // tenancyProjectScopedPaths returns the sorted ID paths of def whose last
 // segment names a row that belongs to a project (tenancyArgEntities, except
-// library). groupId is left out: outside project(...) lines it names a user
-// group.
+// library). groupId is left out here; tenancyOtherIDPaths covers it.
 func tenancyProjectScopedPaths(schema *ast.Schema, def *ast.FieldDefinition) []string {
 	var out []string
 	for path := range tenancyIDPaths(schema, def) {
@@ -539,7 +586,24 @@ func TestTenancy_PreAuthMatchesAuthGate(t *testing.T) {
 	preAuth := tenancyKeysOfClass(readTenancyGolden(t), tenancyPreAuth)
 	assert.Equal(t, slices.Sorted(maps.Keys(preAuthRootFields)), preAuth,
 		"the pre-auth lines in %s must equal preAuthRootFields in auth_gate.go", tenancyGoldenFile)
+	// A tripwire on purpose: opening a field before sign-in must also change
+	// this count, so the change is easy to see in review.
 	assert.Len(t, preAuth, 11)
+}
+
+// TestTenancy_DirectLoopbackFields fails when directLoopbackRootFields in
+// auth_gate.go changes, so the header note about fields open to callers on
+// this host is kept up to date.
+func TestTenancy_DirectLoopbackFields(t *testing.T) {
+	classes := readTenancyGolden(t)
+	got := make(map[string]string)
+	for key := range directLoopbackRootFields {
+		got[key] = classes[key].name
+	}
+	assert.Equal(t, map[string]string{
+		"Mutation.startAPMode": tenancyAdmin,
+		"Query.wifiStatus":     tenancySharedRig,
+	}, got, "update the admin and shared-rig notes at the top of this file, then this map")
 }
 
 func TestTenancy_TodoIsLimited(t *testing.T) {
@@ -632,7 +696,8 @@ func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
 
 // TestTenancy_OnlyProjectFieldsTakeProjectRows fails when a field outside the
 // project(...) class takes the ID of a row that belongs to a project, or a
-// bare id or ids that is not listed in tenancyNotProjectRows. Such a field
+// bare id, ids, groupId or unknown ID name that is not listed in
+// tenancyNotProjectRows. Such a field
 // needs a project(...) line, or the later change would add no project check
 // for it.
 func TestTenancy_OnlyProjectFieldsTakeProjectRows(t *testing.T) {
@@ -648,6 +713,7 @@ func TestTenancy_OnlyProjectFieldsTakeProjectRows(t *testing.T) {
 		}
 		var paths []string
 		candidates := append(tenancyProjectScopedPaths(schema, def), tenancyBareIDPaths(schema, def)...)
+		candidates = append(candidates, tenancyOtherIDPaths(schema, def)...)
 		for _, path := range candidates {
 			if tenancyNotProjectRows[key+" "+path] {
 				used[key+" "+path] = true
@@ -680,8 +746,10 @@ func TestTenancy_IDArgsAreTypedID(t *testing.T) {
 func TestTenancy_ArgPathHelpers(t *testing.T) {
 	schema, err := gqlparser.LoadSchema(&ast.Source{Name: "tenancy_test.graphql", Input: `
 		input Filter { lookId: String, usesFixture: ID, note: String, inner: Filter }
+		input OtherFilter { groupId: ID, invitationId: ID }
 		type Query {
 			probe(id: ID!, effectId: ID, lookIds: [String!], ssid: String, filter: Filter, modeId: ID, groupId: ID): Boolean
+			other(id: ID, userId: ID, deviceId: ID, effectChannelId: ID, lookId: ID, filter: OtherFilter): Boolean
 		}`})
 	require.NoError(t, err)
 	def := schema.Query.Fields.ForName("probe")
@@ -693,4 +761,9 @@ func TestTenancy_ArgPathHelpers(t *testing.T) {
 	assert.Equal(t, []string{"filter.lookId", "lookIds"}, tenancyMistypedIDPaths(schema, def))
 	assert.Equal(t, []string{"effectId", "filter.usesFixture"}, tenancyProjectScopedPaths(schema, def))
 	assert.Equal(t, []string{"id"}, tenancyBareIDPaths(schema, def))
+	assert.Equal(t, []string{"groupId"}, tenancyOtherIDPaths(schema, def))
+
+	other := schema.Query.Fields.ForName("other")
+	require.NotNil(t, other)
+	assert.Equal(t, []string{"effectChannelId", "filter.groupId"}, tenancyOtherIDPaths(schema, other))
 }

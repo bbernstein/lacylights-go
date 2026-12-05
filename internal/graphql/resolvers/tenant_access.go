@@ -21,6 +21,13 @@ package resolvers
 // for admins and for auth off, and must call the helper before they load or
 // change the row.
 //
+// Each helper checks one row and returns only an error. A field with several
+// refs (for example addFixturesToLook, copyFixturesToLooks, addEffectToCue,
+// createCue, jumpToOperation) must also make sure all its rows are in the
+// same project, so a caller in two groups cannot link one group's row into
+// the other group's project. That same-project check is added by the later
+// change that first calls these helpers for such a field.
+//
 // The older ensureProjectAccess in auth_resolvers.go does not follow rule 5
 // yet: it returns "project not found" for a missing project. It is brought in
 // line by the later change that adds the project checks.

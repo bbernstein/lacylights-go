@@ -384,6 +384,17 @@ func hasProblem(problems []string, label string) bool {
 	return false
 }
 
+// hasProblemOn is like hasProblem, but the line must also be about the given
+// owner side ("t1", "t2" or "orphan").
+func hasProblemOn(problems []string, label, side string) bool {
+	for _, p := range problems {
+		if strings.HasPrefix(p, label+" on "+side+":") {
+			return true
+		}
+	}
+	return false
+}
+
 func TestTenantWorld_Seeded(t *testing.T) {
 	w := newTenantWorld(t, true)
 
@@ -540,7 +551,7 @@ func TestCrossTenant_RunnerCatchesLeaks(t *testing.T) {
 		})
 		joined := strings.Join(problems, "\n")
 		for _, label := range []string{"member", "device", "other-member", "other-device", "nogroups"} {
-			assert.Contains(t, joined, label+" on orphan", "want a problem for %s on orphan", label)
+			assert.True(t, hasProblemOn(problems, label, "orphan"), "want a problem for %s on orphan, got %q", label, problems)
 		}
 		assert.NotContains(t, joined, " on t1", "only the orphan calls are wrong")
 		assert.NotContains(t, joined, " on t2", "only the orphan calls are wrong")

@@ -170,6 +170,17 @@ func TestEnsureProjectAccessIncludingDeleted(t *testing.T) {
 	t.Run("other_tenant", func(t *testing.T) {
 		assert.ErrorIs(t, check(w.t1.member, w.t2.rows.project.ID), ErrNotAuthorized)
 	})
+	t.Run("other_tenant_deleted", func(t *testing.T) {
+		// restoreProject and permanentlyDeleteProject rely on this: a soft-
+		// deleted g1 project stays closed to every caller outside g1.
+		for name, ctx := range map[string]context.Context{
+			"other-member": w.t2.member,
+			"other-device": w.t2.device,
+			"nogroups":     w.nogroups,
+		} {
+			assert.ErrorIs(t, check(ctx, w.deleted.project.ID), ErrNotAuthorized, name)
+		}
+	})
 	t.Run("missing", func(t *testing.T) {
 		assert.ErrorIs(t, check(w.t1.member, "missing-id"), ErrNotAuthorized)
 	})
