@@ -275,8 +275,8 @@ func (s *authServer) subscribeGlobalPlayback(t *testing.T, params map[string]any
 	require.NoError(t, err)
 	defer func() {
 		_ = conn.CloseNow()
-		// Wait for the server to unsubscribe: PubSub must not publish to a
-		// subscription while it is being closed, and the next call publishes.
+		// Wait for the server to unsubscribe, so the next call starts with no
+		// leftover subscriber and closing the connection is shown to end it.
 		require.Eventually(t, func() bool {
 			return s.resolver.PubSub.SubscriberCount(pubsub.TopicGlobalPlaybackStatus) == 0
 		}, 5*time.Second, 5*time.Millisecond, "the subscription must end with its connection")
