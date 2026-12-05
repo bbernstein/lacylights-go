@@ -30,6 +30,12 @@ package resolvers
 //     output, blackout, grand master, fade to black, channel values, playback
 //     status, and server, network and Wi-Fi status and settings reads. Open
 //     to every signed-in identity.
+//     Query.globalPlaybackStatus, Subscription.globalPlaybackStatusUpdated
+//     and Query.modulatorStatus are shared-rig on purpose (decision 33A):
+//     the rig plays one show at a time, so its status shows every signed-in
+//     identity the running cue list's and effects' IDs and names.
+//     Query.currentActiveLook is todo, not shared-rig, because it returns
+//     the whole Look row, not just status.
 //   - global-library: shared data that is not the live rig: the fixture
 //     definition library and its imports, OFL import status and the export
 //     table catalog.
@@ -43,6 +49,10 @@ package resolvers
 //     field names (lists are walked through, with no [] notation), and it
 //     must end at a field whose type is ID;
 //   - every ID path of the field's arguments, at any depth, must be listed;
+//   - an argument named like a row ID (id, ids, a tenancyArgEntities name,
+//     or a name ending in Id or Ids) must be typed ID, and a field outside
+//     project(...) must not take a project's row (see
+//     TestTenancy_OnlyProjectFieldsTakeProjectRows);
 //   - <entity> is one of tenancyEntities. "scope" is the look, cue list or
 //     look board chosen by another argument; "library" is a fixture
 //     definition or mode ID; "userGroup" is a user group ID and is used only
@@ -77,6 +87,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/ast"
 )
 
@@ -137,8 +148,11 @@ var tenancyTodoFields = []string{
 }
 
 // tenancyArgEntities gives the entity a ref must use when its path ends in one
-// of these names. Bare id and ids are not checked here. groupId is handled by
-// tenancyGroupIDEntity.
+// of these names. Bare id and ids are not checked by name, and groupId is
+// handled by tenancyGroupIDEntity. A ref whose path ends in any other name
+// fails TestTenancy_RefEntityMatchesArgName until the name is added here.
+// Outside project(...) lines, TestTenancy_OnlyProjectFieldsTakeProjectRows
+// uses this map to find arguments that name a project's row.
 var tenancyArgEntities = map[string]string{
 	"projectId":       "project",
 	"projectIds":      "project",
@@ -321,20 +335,24 @@ func resolveTenancyPath(schema *ast.Schema, def *ast.FieldDefinition, path strin
 	return typ, parent, nil
 }
 
-// tenancyIDPaths returns every path from the field's arguments, through input
-// objects and lists, that ends at a field of type ID. Values are the input
-// object that holds the last segment ("" for an argument).
-func tenancyIDPaths(schema *ast.Schema, def *ast.FieldDefinition) map[string]string {
-	out := make(map[string]string)
+// tenancyLeaf is where an argument path ends: the input object that holds the
+// last segment ("" for an argument) and the named type of that segment.
+type tenancyLeaf struct{ parent, typ string }
+
+// tenancyArgLeaves returns every path from the field's arguments, through
+// input objects and lists, that ends at a field that is not an input object
+// (a scalar or an enum).
+func tenancyArgLeaves(schema *ast.Schema, def *ast.FieldDefinition) map[string]tenancyLeaf {
+	out := make(map[string]tenancyLeaf)
 	var walk func(prefix, parent string, typ *ast.Type, onPath map[string]bool)
 	walk = func(prefix, parent string, typ *ast.Type, onPath map[string]bool) {
 		name := typ.Name() // Name unwraps lists.
-		if name == "ID" {
-			out[prefix] = parent
+		obj := schema.Types[name]
+		if obj == nil || obj.Kind != ast.InputObject {
+			out[prefix] = tenancyLeaf{parent: parent, typ: name}
 			return
 		}
-		obj := schema.Types[name]
-		if obj == nil || obj.Kind != ast.InputObject || onPath[name] {
+		if onPath[name] {
 			return
 		}
 		onPath[name] = true
@@ -346,6 +364,74 @@ func tenancyIDPaths(schema *ast.Schema, def *ast.FieldDefinition) map[string]str
 	for _, arg := range def.Arguments {
 		walk(arg.Name, "", arg.Type, map[string]bool{})
 	}
+	return out
+}
+
+// tenancyIDPaths returns every path from the field's arguments, through input
+// objects and lists, that ends at a field of type ID. Values are the input
+// object that holds the last segment ("" for an argument).
+func tenancyIDPaths(schema *ast.Schema, def *ast.FieldDefinition) map[string]string {
+	out := make(map[string]string)
+	for path, leaf := range tenancyArgLeaves(schema, def) {
+		if leaf.typ == "ID" {
+			out[path] = leaf.parent
+		}
+	}
+	return out
+}
+
+// tenancyLastSegment returns the last "."-separated segment of a path.
+func tenancyLastSegment(path string) string {
+	return path[strings.LastIndex(path, ".")+1:]
+}
+
+// looksLikeIDName reports whether an argument or input field name names a
+// row ID: id, ids, a name in tenancyArgEntities, or a name ending in Id or
+// Ids.
+func looksLikeIDName(name string) bool {
+	if name == "id" || name == "ids" {
+		return true
+	}
+	if _, ok := tenancyArgEntities[name]; ok {
+		return true
+	}
+	return strings.HasSuffix(name, "Id") || strings.HasSuffix(name, "Ids")
+}
+
+// tenancyMistypedIDPaths returns the sorted argument paths of def whose last
+// segment names a row ID (looksLikeIDName) but whose type is not ID. Such a
+// path would be missed by tenancyIDPaths, so no project(...) ref would be
+// required for it.
+func tenancyMistypedIDPaths(schema *ast.Schema, def *ast.FieldDefinition) []string {
+	var out []string
+	for path, leaf := range tenancyArgLeaves(schema, def) {
+		if leaf.typ != "ID" && looksLikeIDName(tenancyLastSegment(path)) {
+			out = append(out, path)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// tenancyNotProjectRows lists argument paths, outside project(...) lines, whose
+// name is in tenancyArgEntities but that do not name a project's row.
+var tenancyNotProjectRows = map[string]bool{
+	"Mutation.revokeSession sessionId": true, // a sign-in session, not a preview session
+}
+
+// tenancyProjectScopedPaths returns the sorted ID paths of def whose last
+// segment names a row that belongs to a project (tenancyArgEntities, except
+// library). groupId is left out: outside project(...) lines it names a user
+// group.
+func tenancyProjectScopedPaths(schema *ast.Schema, def *ast.FieldDefinition) []string {
+	var out []string
+	for path := range tenancyIDPaths(schema, def) {
+		entity, ok := tenancyArgEntities[tenancyLastSegment(path)]
+		if ok && entity != "library" {
+			out = append(out, path)
+		}
+	}
+	slices.Sort(out)
 	return out
 }
 
@@ -496,17 +582,82 @@ func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
 			if err != nil {
 				continue // TestTenancy_ProjectRefsResolveInSchema reports it.
 			}
-			segments := strings.Split(ref.path, ".")
-			last := segments[len(segments)-1]
+			last := tenancyLastSegment(ref.path)
 			want, ok := tenancyArgEntities[last]
-			if last == "groupId" {
+			switch last {
+			case "groupId":
 				want, ok = tenancyGroupIDEntity(parent), true
+			case "id", "ids":
+				continue // Bare id and ids are not checked by name.
 			}
-			if ok {
-				assert.Equal(t, want, ref.entity, "%s: ref %s should name a %s", key, ref, want)
+			if !assert.True(t, ok, "%s: ref %s: add %s to tenancyArgEntities", key, ref, last) {
+				continue
 			}
+			assert.Equal(t, want, ref.entity, "%s: ref %s should name a %s", key, ref, want)
 		}
 	}
 	assert.Equal(t, []string{"Mutation.updateProject userGroup:input.groupId"}, userGroupRefs,
 		"userGroup is only for Mutation.updateProject's input.groupId")
+}
+
+// TestTenancy_OnlyProjectFieldsTakeProjectRows fails when a field outside the
+// project(...) class takes the ID of a row that belongs to a project. Such a
+// field needs a project(...) line, or the later change would add no project
+// check for it.
+func TestTenancy_OnlyProjectFieldsTakeProjectRows(t *testing.T) {
+	classes := readTenancyGolden(t)
+	schema := authGateSchema()
+	fields := rootFieldsByKey(schema)
+	used := make(map[string]bool)
+
+	for _, key := range slices.Sorted(maps.Keys(classes)) {
+		def := fields[key]
+		if def == nil || classes[key].name == tenancyProject {
+			continue
+		}
+		var paths []string
+		for _, path := range tenancyProjectScopedPaths(schema, def) {
+			if tenancyNotProjectRows[key+" "+path] {
+				used[key+" "+path] = true
+				continue
+			}
+			paths = append(paths, path)
+		}
+		assert.Empty(t, paths,
+			"%s is %s but takes project rows; class it project(...), or add it to tenancyNotProjectRows if the name means something else",
+			key, classes[key].name)
+	}
+	for _, entry := range slices.Sorted(maps.Keys(tenancyNotProjectRows)) {
+		assert.True(t, used[entry], "tenancyNotProjectRows entry %q is not needed; remove it", entry)
+	}
+}
+
+// TestTenancy_IDArgsAreTypedID fails when an argument named like a row ID is
+// not typed ID. tenancyIDPaths would not see it, so no ref would be required.
+func TestTenancy_IDArgsAreTypedID(t *testing.T) {
+	schema := authGateSchema()
+	fields := rootFieldsByKey(schema)
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		assert.Empty(t, tenancyMistypedIDPaths(schema, fields[key]),
+			"%s: type these arguments as ID", key)
+	}
+}
+
+// TestTenancy_ArgPathHelpers checks the path helpers on a small schema that
+// has the mistakes the real schema must not have.
+func TestTenancy_ArgPathHelpers(t *testing.T) {
+	schema, err := gqlparser.LoadSchema(&ast.Source{Name: "tenancy_test.graphql", Input: `
+		input Filter { lookId: String, usesFixture: ID, note: String, inner: Filter }
+		type Query {
+			probe(id: ID!, effectId: ID, lookIds: [String!], ssid: String, filter: Filter, modeId: ID, groupId: ID): Boolean
+		}`})
+	require.NoError(t, err)
+	def := schema.Query.Fields.ForName("probe")
+	require.NotNil(t, def)
+
+	assert.Equal(t, map[string]string{
+		"id": "", "effectId": "", "filter.usesFixture": "Filter", "modeId": "", "groupId": "",
+	}, tenancyIDPaths(schema, def))
+	assert.Equal(t, []string{"filter.lookId", "lookIds"}, tenancyMistypedIDPaths(schema, def))
+	assert.Equal(t, []string{"effectId", "filter.usesFixture"}, tenancyProjectScopedPaths(schema, def))
 }

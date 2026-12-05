@@ -247,25 +247,28 @@ func crossTenantCases() []crossTenantCase {
 }
 
 // crossTenantIdentity is one caller the runner tries, relative to the side
-// that owns the rows.
+// that owns the rows. want is the expected result on the owner's rows;
+// onOrphan is the expected result on the rows of the project with no group,
+// which only an admin may reach.
 type crossTenantIdentity struct {
-	label string
-	ctx   func(w *tenantWorld, owner, other *tenantSide) context.Context
-	want  func(c crossTenantCase) string
+	label    string
+	ctx      func(w *tenantWorld, owner, other *tenantSide) context.Context
+	want     func(c crossTenantCase) string
+	onOrphan func(c crossTenantCase) string
 }
 
 func crossTenantIdentities() []crossTenantIdentity {
 	allowed := func(crossTenantCase) string { return expectAllowed }
 	outsider := func(c crossTenantCase) string { return c.outsider.expect() }
+	unauthenticated := func(crossTenantCase) string { return expectUnauthenticated }
 	return []crossTenantIdentity{
-		{"member", func(_ *tenantWorld, owner, _ *tenantSide) context.Context { return owner.member }, allowed},
-		{"device", func(_ *tenantWorld, owner, _ *tenantSide) context.Context { return owner.device }, allowed},
-		{"admin", func(w *tenantWorld, _, _ *tenantSide) context.Context { return w.admin }, allowed},
-		{"other-member", func(_ *tenantWorld, _, other *tenantSide) context.Context { return other.member }, outsider},
-		{"other-device", func(_ *tenantWorld, _, other *tenantSide) context.Context { return other.device }, outsider},
-		{"nogroups", func(w *tenantWorld, _, _ *tenantSide) context.Context { return w.nogroups }, outsider},
-		{"anon", func(w *tenantWorld, _, _ *tenantSide) context.Context { return w.anon },
-			func(crossTenantCase) string { return expectUnauthenticated }},
+		{"member", func(_ *tenantWorld, owner, _ *tenantSide) context.Context { return owner.member }, allowed, outsider},
+		{"device", func(_ *tenantWorld, owner, _ *tenantSide) context.Context { return owner.device }, allowed, outsider},
+		{"admin", func(w *tenantWorld, _, _ *tenantSide) context.Context { return w.admin }, allowed, allowed},
+		{"other-member", func(_ *tenantWorld, _, other *tenantSide) context.Context { return other.member }, outsider, outsider},
+		{"other-device", func(_ *tenantWorld, _, other *tenantSide) context.Context { return other.device }, outsider, outsider},
+		{"nogroups", func(w *tenantWorld, _, _ *tenantSide) context.Context { return w.nogroups }, outsider, outsider},
+		{"anon", func(w *tenantWorld, _, _ *tenantSide) context.Context { return w.anon }, unauthenticated, unauthenticated},
 	}
 }
 
@@ -278,9 +281,10 @@ func tenantSideNamed(w *tenantWorld, name string) *tenantSide {
 }
 
 // crossTenantProblems runs c for every identity, in both directions between
-// the two tenants with auth on, and as an anonymous caller with auth off. It
-// returns one line per call whose result is not the expected one; each line
-// starts with "<identity> on <owner side>".
+// the two tenants with auth on, on the project with no group (side
+// "orphan"), and as an anonymous caller with auth off. It returns one line
+// per call whose result is not the expected one; each line starts with
+// "<identity> on <owner side>".
 func crossTenantProblems(t *testing.T, c crossTenantCase) []string {
 	t.Helper()
 	worlds := map[bool]*tenantWorld{}
@@ -312,6 +316,12 @@ func crossTenantProblems(t *testing.T, c crossTenantCase) []string {
 			owner, other := tenantSideNamed(w, dir[0]), tenantSideNamed(w, dir[1])
 			run(w, id.label, dir[0], id.ctx(w, owner, other), owner.rows, id.want(c))
 		}
+	}
+
+	// The project with no group (p0): only an admin may reach its rows.
+	for _, id := range crossTenantIdentities() {
+		w := world(true)
+		run(w, id.label, "orphan", id.ctx(w, w.t1, w.t2), w.orphan, id.onOrphan(c))
 	}
 
 	w := world(false)
@@ -516,6 +526,26 @@ func TestCrossTenant_RunnerCatchesLeaks(t *testing.T) {
 			"the t1 member reading t2's row must be reported")
 	})
 
+	t.Run("leaks_orphan", func(t *testing.T) {
+		// Lets any signed-in caller reach a project with no group.
+		problems := crossTenantProblems(t, crossTenantCase{
+			field:    "selftest.leaks_orphan",
+			outsider: outcomeDenied,
+			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
+				if rows.project.GroupID == nil && middleware.IsAuthenticated(ctx) {
+					return rows.look, nil
+				}
+				return checked(func(_ *tenantWorld, rows *tenantRows) string { return rows.project.ID })(ctx, w, rows)
+			},
+		})
+		joined := strings.Join(problems, "\n")
+		for _, label := range []string{"member", "device", "other-member", "other-device", "nogroups"} {
+			assert.Contains(t, joined, label+" on orphan", "want a problem for %s on orphan", label)
+		}
+		assert.NotContains(t, joined, " on t1", "only the orphan calls are wrong")
+		assert.NotContains(t, joined, " on t2", "only the orphan calls are wrong")
+	})
+
 	t.Run("too_strict", func(t *testing.T) {
 		problems := crossTenantProblems(t, crossTenantCase{
 			field:    "selftest.too_strict",
@@ -527,6 +557,8 @@ func TestCrossTenant_RunnerCatchesLeaks(t *testing.T) {
 		for _, label := range []string{"member", "device", "admin", "auth-off-anon"} {
 			assert.True(t, hasProblem(problems, label), "want a problem for %s, got %q", label, problems)
 		}
+		assert.Contains(t, strings.Join(problems, "\n"), "admin on orphan",
+			"an admin refused on the project with no group must be reported")
 	})
 
 	t.Run("unauthenticated_with_data", func(t *testing.T) {
