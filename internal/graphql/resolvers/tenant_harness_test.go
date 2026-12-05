@@ -1,0 +1,552 @@
+package resolvers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lucsky/cuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/bbernstein/lacylights-go/internal/database/models"
+	"github.com/bbernstein/lacylights-go/internal/middleware"
+)
+
+// =============================================================================
+// Two-tenant test world.
+//
+// newTenantWorld builds on seedTenantFixtures: two user groups (g1, g2), each
+// with a project that holds one row of every project-scoped kind, plus a
+// project with no group (p0) and a soft-deleted project of g1, all with the
+// same kinds of rows.
+// =============================================================================
+
+// tenantRows is one row of each project-scoped kind, all in one project.
+type tenantRows struct {
+	project        *models.Project
+	fixture        *models.FixtureInstance
+	look           *models.Look // one FixtureValue for fixture
+	cueList        *models.CueList
+	cue            *models.Cue // in cueList, uses look
+	lookBoard      *models.LookBoard
+	button         *models.LookBoardButton // on lookBoard, uses look
+	fixtureGroup   *models.FixtureGroup    // one member: fixture
+	effect         *models.Effect
+	previewSession *models.PreviewSession
+	operation      *models.Operation
+}
+
+// tenantSide is one tenant: a user group, its identities and its rows.
+type tenantSide struct {
+	groupID string
+	member  context.Context // non-admin member of groupID
+	device  context.Context // approved device in groupID
+	rows    *tenantRows
+}
+
+// tenantWorld is the two-tenant world used by the cross-tenant runner.
+type tenantWorld struct {
+	*tenantFixtures
+	r       *Resolver
+	t1, t2  *tenantSide // t1: group g1, project p1; t2: group g2, new project p2
+	orphan  *tenantRows // rows in p0 (GroupID nil)
+	deleted *tenantRows // rows in a soft-deleted project of g1
+}
+
+// newTenantWorld builds a fresh two-tenant world on a new in-memory database.
+func newTenantWorld(t *testing.T, authEnabled bool) *tenantWorld {
+	t.Helper()
+	r, cleanup := setupGroupAdminTestResolver(t, authEnabled)
+	t.Cleanup(cleanup)
+	require.NoError(t, r.db.AutoMigrate(&models.PreviewSession{}, &models.Operation{}, &models.OperationPointer{}))
+
+	f := seedTenantFixtures(t, r)
+	bg := context.Background()
+
+	p2 := &models.Project{Name: "P2", GroupID: &f.g2}
+	require.NoError(t, r.ProjectRepo.Create(bg, p2))
+	p3 := &models.Project{Name: "P3", GroupID: &f.g1}
+	require.NoError(t, r.ProjectRepo.Create(bg, p3))
+
+	defID := cuid.New()
+	require.NoError(t, r.db.Create(&models.FixtureDefinition{
+		ID: defID, RefID: defID, Manufacturer: "Harness", Model: "Par", Type: "LED_PAR",
+	}).Error)
+	userID := cuid.New()
+	createParentUser(t, r.db, userID) // owner of the preview sessions
+
+	device2 := context.WithValue(bg, middleware.ContextKeyDevice, &models.Device{ID: "dev-2"})
+	device2 = context.WithValue(device2, middleware.ContextKeyUserGroups,
+		[]middleware.UserGroupMembership{{GroupID: f.g2, Role: "MEMBER"}})
+
+	w := &tenantWorld{
+		tenantFixtures: f,
+		r:              r,
+		t1: &tenantSide{groupID: f.g1, member: f.member, device: f.device,
+			rows: seedTenantRows(t, r, f.p1, defID, userID)},
+		t2: &tenantSide{groupID: f.g2, member: f.outsider, device: device2,
+			rows: seedTenantRows(t, r, p2, defID, userID)},
+		orphan:  seedTenantRows(t, r, f.p0, defID, userID),
+		deleted: seedTenantRows(t, r, p3, defID, userID),
+	}
+
+	// Soft-delete p3, then reload it: Update does not set DeletedAt on the
+	// in-memory struct.
+	require.NoError(t, r.db.Model(&models.Project{}).Where("id = ?", p3.ID).Update("deleted_at", time.Now()).Error)
+	reloaded, err := r.ProjectRepo.FindByIDIncludingDeleted(bg, p3.ID)
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
+	w.deleted.project = reloaded
+	return w
+}
+
+// seedTenantRows inserts one row of each project-scoped kind into project.
+func seedTenantRows(t *testing.T, r *Resolver, project *models.Project, defID, userID string) *tenantRows {
+	t.Helper()
+	db := r.db
+	create := func(v any) {
+		t.Helper()
+		require.NoError(t, db.Create(v).Error)
+	}
+	pid := project.ID
+	rows := &tenantRows{project: project}
+
+	id := cuid.New()
+	rows.fixture = &models.FixtureInstance{ID: id, RefID: id, Name: "Fixture", DefinitionID: defID,
+		ProjectID: pid, Universe: 1, StartChannel: 1}
+	create(rows.fixture)
+
+	id = cuid.New()
+	rows.look = &models.Look{ID: id, RefID: id, Name: "Look", ProjectID: pid}
+	create(rows.look)
+	create(&models.FixtureValue{ID: cuid.New(), LookID: rows.look.ID, FixtureID: rows.fixture.ID, Channels: "[]"})
+
+	rows.cueList = &models.CueList{ID: cuid.New(), Name: "Cue list", ProjectID: pid}
+	create(rows.cueList)
+	rows.cue = &models.Cue{ID: cuid.New(), Name: "Cue", CueNumber: 1, CueListID: rows.cueList.ID, LookID: rows.look.ID}
+	create(rows.cue)
+
+	id = cuid.New()
+	rows.lookBoard = &models.LookBoard{ID: id, RefID: id, Name: "Board", ProjectID: pid}
+	create(rows.lookBoard)
+	rows.button = &models.LookBoardButton{ID: cuid.New(), LookBoardID: rows.lookBoard.ID, LookID: rows.look.ID}
+	create(rows.button)
+
+	id = cuid.New()
+	rows.fixtureGroup = &models.FixtureGroup{ID: id, RefID: id, Name: "Group", ProjectID: pid}
+	create(rows.fixtureGroup)
+	create(&models.FixtureGroupMember{GroupID: rows.fixtureGroup.ID, FixtureID: rows.fixture.ID})
+
+	rows.effect = &models.Effect{ID: cuid.New(), Name: "Effect", ProjectID: pid}
+	create(rows.effect)
+
+	rows.previewSession = &models.PreviewSession{ID: cuid.New(), ProjectID: pid, UserID: userID, IsActive: true}
+	create(rows.previewSession)
+
+	rows.operation = &models.Operation{ID: cuid.New(), ProjectID: pid, OperationType: "CREATE",
+		EntityType: "Look", EntityID: rows.look.ID, Description: "Create look", Sequence: 1}
+	create(rows.operation)
+
+	return rows
+}
+
+// =============================================================================
+// Cross-tenant runner.
+// =============================================================================
+
+// tenantOutcome is what a caller outside the owning group should get.
+type tenantOutcome int
+
+const (
+	outcomeDenied tenantOutcome = iota // errors.Is(err, ErrNotAuthorized) and empty result
+	outcomeHidden                      // err == nil and empty result
+)
+
+// Expected results, as named in problem lines.
+const (
+	expectAllowed         = "allowed"
+	expectDenied          = "denied"
+	expectHidden          = "hidden"
+	expectUnauthenticated = "not authenticated"
+)
+
+func (o tenantOutcome) expect() string {
+	if o == outcomeHidden {
+		return expectHidden
+	}
+	return expectDenied
+}
+
+// crossTenantCase is one root field checked by the cross-tenant runner.
+type crossTenantCase struct {
+	field     string // golden key, e.g. "Query.lookBoard"
+	mutates   bool   // true: every call gets a fresh world
+	outsider  tenantOutcome
+	call      func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error)
+	unchanged func(t *testing.T, w *tenantWorld, rows *tenantRows) // optional; run after each denied/hidden call
+}
+
+// crossTenantCases lists the root fields checked by TestCrossTenant_Runner.
+// Each tenant change adds a row for every field it covers, in the same change.
+func crossTenantCases() []crossTenantCase {
+	q := func(w *tenantWorld) *queryResolver { return w.r.Query().(*queryResolver) }
+	m := func(w *tenantWorld) *mutationResolver { return w.r.Mutation().(*mutationResolver) }
+	return []crossTenantCase{
+		{
+			field: "Query.project", outsider: outcomeHidden,
+			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
+				return q(w).Project(ctx, rows.project.ID)
+			},
+		},
+		{
+			field: "Query.lookBoard", outsider: outcomeHidden,
+			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
+				return q(w).LookBoard(ctx, rows.lookBoard.ID)
+			},
+		},
+		{
+			field: "Query.lookBoardsByIds", outsider: outcomeHidden,
+			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
+				return q(w).LookBoardsByIds(ctx, []string{rows.lookBoard.ID})
+			},
+		},
+		{
+			field: "Query.looks", outsider: outcomeDenied,
+			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
+				return q(w).Looks(ctx, rows.project.ID, nil, nil, nil, nil)
+			},
+		},
+		{
+			field: "Query.fixtureGroup", outsider: outcomeDenied,
+			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
+				return q(w).FixtureGroup(ctx, rows.fixtureGroup.ID)
+			},
+		},
+		{
+			field: "Mutation.deleteFixtureGroup", outsider: outcomeDenied, mutates: true,
+			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
+				return m(w).DeleteFixtureGroup(ctx, rows.fixtureGroup.ID)
+			},
+			unchanged: func(t *testing.T, w *tenantWorld, rows *tenantRows) {
+				assert.EqualValues(t, 1, countRows(t, w.r.db, "fixture_groups", "id = ?", rows.fixtureGroup.ID),
+					"fixture group %s must still exist", rows.fixtureGroup.ID)
+			},
+		},
+	}
+}
+
+// crossTenantIdentity is one caller the runner tries, relative to the side
+// that owns the rows.
+type crossTenantIdentity struct {
+	label string
+	ctx   func(w *tenantWorld, owner, other *tenantSide) context.Context
+	want  func(c crossTenantCase) string
+}
+
+func crossTenantIdentities() []crossTenantIdentity {
+	allowed := func(crossTenantCase) string { return expectAllowed }
+	outsider := func(c crossTenantCase) string { return c.outsider.expect() }
+	return []crossTenantIdentity{
+		{"member", func(_ *tenantWorld, owner, _ *tenantSide) context.Context { return owner.member }, allowed},
+		{"device", func(_ *tenantWorld, owner, _ *tenantSide) context.Context { return owner.device }, allowed},
+		{"admin", func(w *tenantWorld, _, _ *tenantSide) context.Context { return w.admin }, allowed},
+		{"other-member", func(_ *tenantWorld, _, other *tenantSide) context.Context { return other.member }, outsider},
+		{"other-device", func(_ *tenantWorld, _, other *tenantSide) context.Context { return other.device }, outsider},
+		{"nogroups", func(w *tenantWorld, _, _ *tenantSide) context.Context { return w.nogroups }, outsider},
+		{"anon", func(w *tenantWorld, _, _ *tenantSide) context.Context { return w.anon },
+			func(crossTenantCase) string { return expectUnauthenticated }},
+	}
+}
+
+// tenantSideNamed returns w.t1 or w.t2.
+func tenantSideNamed(w *tenantWorld, name string) *tenantSide {
+	if name == "t2" {
+		return w.t2
+	}
+	return w.t1
+}
+
+// crossTenantProblems runs c for every identity, in both directions between
+// the two tenants with auth on, and as an anonymous caller with auth off. It
+// returns one line per call whose result is not the expected one; each line
+// starts with "<identity> on <owner side>".
+func crossTenantProblems(t *testing.T, c crossTenantCase) []string {
+	t.Helper()
+	worlds := map[bool]*tenantWorld{}
+	world := func(authEnabled bool) *tenantWorld {
+		if c.mutates {
+			return newTenantWorld(t, authEnabled)
+		}
+		if worlds[authEnabled] == nil {
+			worlds[authEnabled] = newTenantWorld(t, authEnabled)
+		}
+		return worlds[authEnabled]
+	}
+
+	var problems []string
+	run := func(w *tenantWorld, label, side string, ctx context.Context, rows *tenantRows, want string) {
+		res, err := c.call(ctx, w, rows)
+		if !tenantResultMatches(want, res, err) {
+			problems = append(problems, fmt.Sprintf("%s on %s: want %s, got %s err=%v",
+				label, side, want, describeTenantResult(res), err))
+		}
+		if want != expectAllowed && c.unchanged != nil {
+			c.unchanged(t, w, rows)
+		}
+	}
+
+	for _, dir := range [][2]string{{"t1", "t2"}, {"t2", "t1"}} {
+		for _, id := range crossTenantIdentities() {
+			w := world(true)
+			owner, other := tenantSideNamed(w, dir[0]), tenantSideNamed(w, dir[1])
+			run(w, id.label, dir[0], id.ctx(w, owner, other), owner.rows, id.want(c))
+		}
+	}
+
+	w := world(false)
+	run(w, "auth-off-anon", "t1", w.anon, w.t1.rows, expectAllowed)
+	return problems
+}
+
+// tenantResultMatches reports whether (res, err) is the expected result.
+func tenantResultMatches(want string, res any, err error) bool {
+	switch want {
+	case expectAllowed:
+		return err == nil && !isEmptyResult(res)
+	case expectDenied:
+		return errors.Is(err, ErrNotAuthorized) && isEmptyResult(res)
+	case expectHidden:
+		return err == nil && isEmptyResult(res)
+	case expectUnauthenticated:
+		return errors.Is(err, ErrNotAuthenticated)
+	}
+	return false
+}
+
+func describeTenantResult(res any) string {
+	if isEmptyResult(res) {
+		return fmt.Sprintf("empty %T", res)
+	}
+	return fmt.Sprintf("non-empty %T", res)
+}
+
+// isEmptyResult reports whether a resolver result carries no data: nil, a nil
+// pointer, a nil or empty slice, or false.
+func isEmptyResult(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer:
+		return rv.IsNil()
+	case reflect.Slice:
+		return rv.Len() == 0
+	case reflect.Bool:
+		return !rv.Bool()
+	}
+	return false
+}
+
+// =============================================================================
+// Tests of the two-tenant world and the cross-tenant runner.
+// =============================================================================
+
+// hasProblem reports whether a problem line is about the given identity label
+// (an exact label, so "member" does not match "other-member").
+func hasProblem(problems []string, label string) bool {
+	for _, p := range problems {
+		if strings.HasPrefix(p, label+" on ") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestTenantWorld_Seeded(t *testing.T) {
+	w := newTenantWorld(t, true)
+
+	require.NotNil(t, w.t1.rows.project.GroupID)
+	assert.Equal(t, w.p1.ID, w.t1.rows.project.ID)
+	assert.Equal(t, w.g1, *w.t1.rows.project.GroupID)
+	assert.Equal(t, w.g1, w.t1.groupID)
+	require.NotNil(t, w.t2.rows.project.GroupID)
+	assert.Equal(t, w.g2, *w.t2.rows.project.GroupID)
+	assert.Equal(t, w.g2, w.t2.groupID)
+	assert.Equal(t, w.p0.ID, w.orphan.project.ID)
+	assert.Nil(t, w.orphan.project.GroupID)
+	assert.NotNil(t, w.deleted.project.DeletedAt, "deleted project must be soft-deleted")
+	require.NotNil(t, w.deleted.project.GroupID)
+	assert.Equal(t, w.g1, *w.deleted.project.GroupID)
+	assert.Equal(t, w.outsider, w.t2.member, "t2's member is the outsider of seedTenantFixtures")
+	assert.Equal(t, w.member, w.t1.member)
+	assert.Equal(t, w.device, w.t1.device)
+
+	sets := map[string]*tenantRows{"t1": w.t1.rows, "t2": w.t2.rows, "orphan": w.orphan, "deleted": w.deleted}
+	for name, rows := range sets {
+		t.Run(name, func(t *testing.T) {
+			for label, id := range tenantRowIDs(t, rows) {
+				assert.NotEmpty(t, id, "%s.%s has no ID", name, label)
+			}
+			pid := rows.project.ID
+			assert.Equal(t, pid, rows.fixture.ProjectID)
+			assert.Equal(t, pid, rows.look.ProjectID)
+			assert.Equal(t, pid, rows.cueList.ProjectID)
+			assert.Equal(t, rows.cueList.ID, rows.cue.CueListID)
+			assert.Equal(t, rows.look.ID, rows.cue.LookID)
+			assert.Equal(t, pid, rows.lookBoard.ProjectID)
+			assert.Equal(t, rows.lookBoard.ID, rows.button.LookBoardID)
+			assert.Equal(t, rows.look.ID, rows.button.LookID)
+			assert.Equal(t, pid, rows.fixtureGroup.ProjectID)
+			assert.Equal(t, pid, rows.effect.ProjectID)
+			assert.Equal(t, pid, rows.previewSession.ProjectID)
+			assert.Equal(t, pid, rows.operation.ProjectID)
+			assert.EqualValues(t, 1, countRows(t, w.r.db, "fixture_values",
+				"look_id = ? AND fixture_id = ?", rows.look.ID, rows.fixture.ID))
+			assert.EqualValues(t, 1, countRows(t, w.r.db, "fixture_group_members",
+				"group_id = ? AND fixture_id = ?", rows.fixtureGroup.ID, rows.fixture.ID))
+		})
+	}
+
+	t1IDs := map[string]string{}
+	for label, id := range tenantRowIDs(t, w.t1.rows) {
+		t1IDs[id] = label
+	}
+	for label, id := range tenantRowIDs(t, w.t2.rows) {
+		other, shared := t1IDs[id]
+		assert.False(t, shared, "t2.%s shares ID %s with t1.%s", label, id, other)
+	}
+}
+
+// tenantRowIDs returns every row of rows by name; it fails on a nil row.
+func tenantRowIDs(t *testing.T, rows *tenantRows) map[string]string {
+	t.Helper()
+	require.NotNil(t, rows)
+	require.NotNil(t, rows.project, "project")
+	require.NotNil(t, rows.fixture, "fixture")
+	require.NotNil(t, rows.look, "look")
+	require.NotNil(t, rows.cueList, "cueList")
+	require.NotNil(t, rows.cue, "cue")
+	require.NotNil(t, rows.lookBoard, "lookBoard")
+	require.NotNil(t, rows.button, "button")
+	require.NotNil(t, rows.fixtureGroup, "fixtureGroup")
+	require.NotNil(t, rows.effect, "effect")
+	require.NotNil(t, rows.previewSession, "previewSession")
+	require.NotNil(t, rows.operation, "operation")
+	return map[string]string{
+		"project":        rows.project.ID,
+		"fixture":        rows.fixture.ID,
+		"look":           rows.look.ID,
+		"cueList":        rows.cueList.ID,
+		"cue":            rows.cue.ID,
+		"lookBoard":      rows.lookBoard.ID,
+		"button":         rows.button.ID,
+		"fixtureGroup":   rows.fixtureGroup.ID,
+		"effect":         rows.effect.ID,
+		"previewSession": rows.previewSession.ID,
+		"operation":      rows.operation.ID,
+	}
+}
+
+func TestCrossTenant_CasesAreClassified(t *testing.T) {
+	classes := readTenancyGolden(t)
+	seen := map[string]bool{}
+	for _, c := range crossTenantCases() {
+		assert.False(t, seen[c.field], "%s appears twice in crossTenantCases", c.field)
+		seen[c.field] = true
+		class, ok := classes[c.field]
+		if !assert.True(t, ok, "%s is not a key in %s", c.field, tenancyGoldenFile) {
+			continue
+		}
+		assert.Contains(t, []string{tenancyProject, tenancyGroup}, class.name,
+			"%s has class %q; runner rows are for project or group fields", c.field, class.name)
+	}
+}
+
+func TestCrossTenant_RunnerCatchesLeaks(t *testing.T) {
+	checked := func(pick func(w *tenantWorld, rows *tenantRows) string) func(context.Context, *tenantWorld, *tenantRows) (any, error) {
+		return func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
+			if err := w.r.ensureProjectAccess(ctx, pick(w, rows)); err != nil {
+				return nil, err
+			}
+			return rows.look, nil
+		}
+	}
+
+	t.Run("correct", func(t *testing.T) {
+		problems := crossTenantProblems(t, crossTenantCase{
+			field:    "selftest.correct",
+			outsider: outcomeDenied,
+			call:     checked(func(_ *tenantWorld, rows *tenantRows) string { return rows.project.ID }),
+		})
+		assert.Empty(t, problems)
+	})
+
+	t.Run("leaks_everywhere", func(t *testing.T) {
+		problems := crossTenantProblems(t, crossTenantCase{
+			field:    "selftest.leaks_everywhere",
+			outsider: outcomeDenied,
+			call: func(_ context.Context, _ *tenantWorld, rows *tenantRows) (any, error) {
+				return rows.look, nil
+			},
+		})
+		for _, label := range []string{"other-member", "other-device", "nogroups", "anon"} {
+			assert.True(t, hasProblem(problems, label), "want a problem for %s, got %q", label, problems)
+		}
+	})
+
+	t.Run("leaks_one_direction", func(t *testing.T) {
+		problems := crossTenantProblems(t, crossTenantCase{
+			field:    "selftest.leaks_one_direction",
+			outsider: outcomeDenied,
+			call:     checked(func(w *tenantWorld, _ *tenantRows) string { return w.t1.rows.project.ID }),
+		})
+		assert.Contains(t, strings.Join(problems, "\n"), "other-member on t2",
+			"the t1 member reading t2's row must be reported")
+	})
+
+	t.Run("too_strict", func(t *testing.T) {
+		problems := crossTenantProblems(t, crossTenantCase{
+			field:    "selftest.too_strict",
+			outsider: outcomeDenied,
+			call: func(context.Context, *tenantWorld, *tenantRows) (any, error) {
+				return nil, ErrNotAuthorized
+			},
+		})
+		for _, label := range []string{"member", "device", "admin", "auth-off-anon"} {
+			assert.True(t, hasProblem(problems, label), "want a problem for %s, got %q", label, problems)
+		}
+	})
+
+	t.Run("isEmptyResult", func(t *testing.T) {
+		for name, v := range map[string]any{
+			"nil":             nil,
+			"nil pointer":     (*models.Look)(nil),
+			"empty slice":     []*models.LookBoard{},
+			"typed nil slice": []*models.LookBoard(nil),
+			"false":           false,
+		} {
+			assert.True(t, isEmptyResult(v), "%s should be empty", name)
+		}
+		for name, v := range map[string]any{
+			"pointer": &models.Look{},
+			"slice":   []*models.LookBoard{{}},
+			"true":    true,
+		} {
+			assert.False(t, isEmptyResult(v), "%s should not be empty", name)
+		}
+	})
+}
+
+func TestCrossTenant_Runner(t *testing.T) {
+	for _, c := range crossTenantCases() {
+		t.Run(c.field, func(t *testing.T) {
+			assert.Empty(t, crossTenantProblems(t, c))
+		})
+	}
+}
