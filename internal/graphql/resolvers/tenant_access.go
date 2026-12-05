@@ -28,6 +28,19 @@ package resolvers
 // the other group's project. That same-project check is added by the later
 // change that first calls these helpers for such a field.
 //
+// Each check is two small reads (the row, then its project). A field that
+// checks many IDs at once (for example the bulk* mutations or
+// lookBoardsByIds) should not call a helper once per ID; the change that
+// first wires such a field adds a batched check.
+//
+// The row lookups are raw SQL run on r.db from this package, as the plan for
+// this change set out, in the same way other resolvers already use r.db
+// directly. That is an exception to the "all database access goes through
+// internal/database/" rule in CLAUDE.md. TestTenantAccess_EntityHelpers runs
+// every query against the migrated test schema, so a renamed table or column
+// fails a test. Moving these lookups into a repository is left to a later
+// change if the helpers grow.
+//
 // The older ensureProjectAccess in auth_resolvers.go does not follow rule 5
 // yet: it returns "project not found" for a missing project. It is brought in
 // line by the later change that adds the project checks.

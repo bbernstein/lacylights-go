@@ -188,7 +188,7 @@ type crossTenantCase struct {
 	mutates   bool   // true: every call gets a fresh world
 	outsider  tenantOutcome
 	call      func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error)
-	unchanged func(t *testing.T, w *tenantWorld, rows *tenantRows) // optional; run after each denied/hidden call
+	unchanged func(t *testing.T, w *tenantWorld, rows *tenantRows) // run after each call that is not allowed; required for Mutation rows
 }
 
 // crossTenantCases lists the root fields checked by TestCrossTenant_Runner.
@@ -492,6 +492,13 @@ func TestCrossTenant_CasesAreClassified(t *testing.T) {
 		}
 		assert.Contains(t, []string{tenancyProject, tenancyGroup}, class.name,
 			"%s has class %q; runner rows are for project or group fields", c.field, class.name)
+		// A refused mutation must leave the data alone, not just return an
+		// error, so every Mutation row needs a fresh world and a check that
+		// the row is still there.
+		if strings.HasPrefix(c.field, "Mutation.") {
+			assert.True(t, c.mutates, "%s is a mutation; set mutates: true", c.field)
+			assert.NotNil(t, c.unchanged, "%s is a mutation; add an unchanged check", c.field)
+		}
 	}
 }
 
