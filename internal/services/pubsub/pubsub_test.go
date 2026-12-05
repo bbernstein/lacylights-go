@@ -437,3 +437,26 @@ func TestUnsubscribe_ClearsFreedSlot(t *testing.T) {
 		}
 	}
 }
+
+// TestUnsubscribe_NilIsNoOp checks that Unsubscribe(nil) does nothing, as its
+// doc comment promises, instead of panicking, and that it leaves other
+// subscribers alone.
+func TestUnsubscribe_NilIsNoOp(t *testing.T) {
+	ps := New()
+	keep := ps.Subscribe(TopicDMXOutput, "", 1)
+
+	ps.Unsubscribe(nil)
+
+	if got := ps.SubscriberCount(TopicDMXOutput); got != 1 {
+		t.Fatalf("SubscriberCount = %d, want 1", got)
+	}
+	ps.Publish(TopicDMXOutput, "", "still-open")
+	select {
+	case msg, ok := <-keep.Channel:
+		if !ok || msg != "still-open" {
+			t.Fatalf("got (%v, %v), want (\"still-open\", true)", msg, ok)
+		}
+	default:
+		t.Fatal("kept subscriber did not get the message")
+	}
+}

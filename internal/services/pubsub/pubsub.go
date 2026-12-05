@@ -29,6 +29,9 @@ const (
 
 // Subscriber represents a subscription channel.
 type Subscriber struct {
+	// ID is a label that is unique within one PubSub. Nothing matches on it:
+	// Unsubscribe matches the exact *Subscriber pointer, so two subscribers
+	// with the same ID can never remove each other.
 	ID      string
 	Topic   Topic
 	Filter  string // Optional filter value (e.g., projectId, universe)
@@ -67,9 +70,12 @@ func (ps *PubSub) Subscribe(topic Topic, filter string, bufferSize int) *Subscri
 }
 
 // Unsubscribe removes a subscription and closes its channel. It matches the
-// exact *Subscriber returned by Subscribe; calling it again, or with a
-// subscriber this PubSub does not hold, does nothing.
+// exact *Subscriber returned by Subscribe; calling it again, with nil, or with
+// a subscriber this PubSub does not hold, does nothing.
 func (ps *PubSub) Unsubscribe(sub *Subscriber) {
+	if sub == nil {
+		return
+	}
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 
