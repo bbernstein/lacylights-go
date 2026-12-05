@@ -67,8 +67,17 @@ package resolvers
 //   - <entity> is one of tenancyEntities. "scope" is the look, cue list or
 //     look board chosen by another argument; "library" is a fixture
 //     definition or mode ID; "userGroup" is a user group ID and is used only
-//     by Mutation.updateProject's input.groupId, which moves the project to
-//     another group.
+//     by Mutation.updateProject's input.groupId.
+//
+// Some update fields reuse a create input type, so the golden file lists an
+// ID the resolver never reads today: Mutation.updateProject ignores
+// input.groupId (it does not move the project to another group),
+// Mutation.updateCueList ignores input.projectId, and Mutation.updateCue
+// ignores input.cueListId. They are listed because every ID path must be.
+// The later change that adds these checks must either ignore them or refuse
+// a value that differs from the row's current group, project or cue list.
+// Moving a row between groups or projects through them is not a decided
+// rule.
 //
 // Mutation.importProject and Mutation.importProjectFromEos are written as
 // project(project:options.targetProjectId), which covers an import into an
@@ -222,7 +231,7 @@ var tenancyProjectGroupIDs = map[string]string{
 	"Mutation.addFixturesToGroup groupId":           "fixtureGroup",
 	"Mutation.removeFixturesFromGroup groupId":      "fixtureGroup",
 	"Mutation.reorderFixturesInGroup input.groupId": "fixtureGroup",
-	"Mutation.updateProject input.groupId":          "userGroup", // moves the project to another user group
+	"Mutation.updateProject input.groupId":          "userGroup", // CreateProjectInput's groupId; UpdateProject ignores it today (see the header)
 }
 
 // tenancyRef is one "<entity>:<path>" ref of a project(...) class.
