@@ -2,6 +2,7 @@
 package pubsub
 
 import (
+	"slices"
 	"strconv"
 	"sync"
 )
@@ -77,8 +78,9 @@ func (ps *PubSub) Unsubscribe(sub *Subscriber) {
 		if s == sub {
 			// Close the channel
 			close(s.Channel)
-			// Remove from slice
-			ps.subscribers[sub.Topic] = append(subs[:i], subs[i+1:]...)
+			// Remove from slice. slices.Delete also clears the freed slot at
+			// the end, so the removed subscriber can be garbage-collected.
+			ps.subscribers[sub.Topic] = slices.Delete(subs, i, i+1)
 			return
 		}
 	}

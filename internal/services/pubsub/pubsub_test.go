@@ -1,7 +1,6 @@
 package pubsub
 
 import (
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -352,7 +351,7 @@ func TestSubscribe_IDsStayUniquePastRuneRange(t *testing.T) {
 	ps.nextID = 55295
 	first := ps.Subscribe(TopicDMXOutput, "", 1)
 	second := ps.Subscribe(TopicDMXOutput, "", 1)
-	if first.ID != strconv.Itoa(55296) || second.ID != strconv.Itoa(55297) {
+	if first.ID != "55296" || second.ID != "55297" {
 		t.Fatalf("IDs = %q, %q; want 55296, 55297", first.ID, second.ID)
 	}
 }
@@ -414,5 +413,27 @@ func TestUnsubscribe_RepeatIsNoOp(t *testing.T) {
 		}
 	default:
 		t.Fatal("keep got no message")
+	}
+}
+
+// TestUnsubscribe_ClearsFreedSlot: Unsubscribe does not leave the removed
+// subscriber in the unused end of the topic's slice. If it did, the subscriber
+// and its buffered channel could not be freed until a later Subscribe on that
+// topic happened to overwrite the slot.
+func TestUnsubscribe_ClearsFreedSlot(t *testing.T) {
+	ps := New()
+	first := ps.Subscribe(TopicDMXOutput, "", 1)
+	last := ps.Subscribe(TopicDMXOutput, "", 1)
+
+	ps.Unsubscribe(last)
+
+	subs := ps.subscribers[TopicDMXOutput]
+	if len(subs) != 1 || subs[0] != first {
+		t.Fatalf("subscribers = %v, want only the first one", subs)
+	}
+	for i, s := range subs[len(subs):cap(subs)] {
+		if s != nil {
+			t.Fatalf("unused slot %d still holds subscriber %q, want nil", len(subs)+i, s.ID)
+		}
 	}
 }
