@@ -158,23 +158,14 @@ func main() {
 	var wsInit transport.WebsocketInitFunc
 	if cfg.AuthEnabled {
 		var err error
-		authService, err = auth.NewService(auth.Config{
-			DB:                   db,
-			JWTSecret:            cfg.JWTSecret,
-			JWTIssuer:            cfg.JWTIssuer,
-			JWTAccessTokenTTL:    cfg.JWTAccessTokenTTL,
-			JWTRefreshTokenTTL:   cfg.JWTRefreshTokenTTL,
-			SessionDurationHours: cfg.SessionDurationHours,
-			CacheMaxSize:         1000, // Default session cache size
-			CacheTTL:             5 * time.Minute,
-			PasswordMinLength:    cfg.PasswordMinLength,
-			Enabled:              cfg.AuthEnabled,
-			DeviceAuthEnabled:    cfg.DeviceAuthEnabled,
-		})
+		authService, err = auth.NewService(newAuthConfig(cfg, db))
 		if err != nil {
 			log.Fatalf("Failed to initialize auth service: %v", err)
 		}
 		log.Println("🔐 Auth service initialized")
+		if !cfg.AuthAllowRegistration {
+			log.Println("Self sign-up is off (AUTH_ALLOW_REGISTRATION=false); only admins can create accounts")
+		}
 
 		// Ensure default admin user exists (creates one if no users exist)
 		if err := authService.EnsureDefaultAdmin(context.Background(), cfg.DefaultAdminEmail, cfg.DefaultAdminPassword); err != nil {
