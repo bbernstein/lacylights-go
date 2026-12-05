@@ -8,7 +8,7 @@ package resolvers
 //  2. No identity (no session, no approved device): ErrNotAuthenticated.
 //  3. System admin: allowed, no database read.
 //  4. Read the row's project ID. A database error is returned (wrapped),
-//     never treated as allowed. No row, or an empty project ID:
+//     never treated as allowed. No row, or an empty or NULL project ID:
 //     ErrNotAuthorized.
 //  5. Load the project. A database error is returned (wrapped). A missing
 //     project, a soft-deleted project (except for
@@ -27,6 +27,7 @@ package resolvers
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
 	"github.com/bbernstein/lacylights-go/internal/middleware"
@@ -54,14 +55,16 @@ func (r *Resolver) ensureRowAccess(ctx context.Context, entity, query, id string
 		return err
 	}
 
-	var projectIDs []string
+	// NullString, so a row with a NULL project ID is treated like an empty
+	// one (ErrNotAuthorized) instead of failing the scan.
+	var projectIDs []sql.NullString
 	if err := r.db.WithContext(ctx).Raw(query, id).Scan(&projectIDs).Error; err != nil {
 		return fmt.Errorf("check %s access: %w", entity, err)
 	}
-	if len(projectIDs) == 0 || projectIDs[0] == "" {
+	if len(projectIDs) == 0 || projectIDs[0].String == "" {
 		return ErrNotAuthorized
 	}
-	return r.ensureProjectGroupAccess(ctx, projectIDs[0], false)
+	return r.ensureProjectGroupAccess(ctx, projectIDs[0].String, false)
 }
 
 // ensureProjectGroupAccess applies rule 5 to projectID. Callers must have

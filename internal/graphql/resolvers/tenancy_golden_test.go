@@ -51,8 +51,11 @@ package resolvers
 //
 // Mutation.importProject and Mutation.importProjectFromEos are written as
 // project(project:options.targetProjectId), which covers an import into an
-// existing project. With no target project they create a new project in one
-// of the caller's groups, the same rule as Mutation.createProject.
+// existing project. With no target project, or in CREATE mode (which ignores
+// the target), they create a new project in one of the caller's groups, the
+// same rule as Mutation.createProject. Which group that is when the caller
+// has more than one is the open question already listed for
+// Mutation.importProjectFromQLC; the same decision covers these two.
 //
 // Query.exportDataTable is written as project(project:projectId,...). For the
 // FIXTURE_LIBRARY table projectId may be null; the export then reads only the
@@ -168,10 +171,14 @@ var tenancyArgEntities = map[string]string{
 	"scopeId":         "scope",
 }
 
-// tenancyGroupIDEntity is the entity for a path ending in groupId. parent is
-// the input object that holds it ("" for a field argument). Only
-// CreateProjectInput's groupId names a user group; every other groupId names a
-// fixture group.
+// tenancyGroupIDEntity is the entity for a path ending in groupId inside a
+// project(...) class. parent is the input object that holds it ("" for a
+// field argument). It is only used for project(...) lines: fields that take a
+// user group's groupId (approveDevice, inviteToGroup, addUserToGroup and the
+// like) are classed admin or group, so they never reach it. Among
+// project(...) fields, only CreateProjectInput's groupId (Mutation.updateProject)
+// names a user group; every other groupId names a fixture group. A new
+// project(...) field that takes a user group's groupId must add its case here.
 func tenancyGroupIDEntity(parent string) string {
 	if parent == "CreateProjectInput" {
 		return "userGroup"

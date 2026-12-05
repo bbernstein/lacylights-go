@@ -94,6 +94,15 @@ func TestTenantAccess_EntityHelpers(t *testing.T) {
 	}
 }
 
+func TestTenantAccess_NullProjectIDIsNotAuthorized(t *testing.T) {
+	w := newTenantWorld(t, true)
+
+	// A row whose project ID is NULL must give ErrNotAuthorized, the same as
+	// a missing row, and not a scan error that shows the row exists.
+	err := w.r.ensureRowAccess(w.t1.member, "thing", `SELECT NULL AS project_id WHERE ? <> ''`, "x")
+	assert.ErrorIs(t, err, ErrNotAuthorized)
+}
+
 func TestTenantAccess_RowLookupErrorFailsClosed(t *testing.T) {
 	w := newTenantWorld(t, true)
 

@@ -218,7 +218,13 @@ func crossTenantCases() []crossTenantCase {
 		{
 			field: "Query.looks", outsider: outcomeDenied,
 			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
-				return q(w).Looks(ctx, rows.project.ID, nil, nil, nil, nil)
+				// Return the list, not the page: a non-nil page with no
+				// looks would count as data and hide an over-strict check.
+				page, err := q(w).Looks(ctx, rows.project.ID, nil, nil, nil, nil)
+				if page == nil {
+					return nil, err
+				}
+				return page.Looks, err
 			},
 		},
 		{
@@ -323,7 +329,7 @@ func tenantResultMatches(want string, res any, err error) bool {
 	case expectHidden:
 		return err == nil && isEmptyResult(res)
 	case expectUnauthenticated:
-		return errors.Is(err, ErrNotAuthenticated)
+		return errors.Is(err, ErrNotAuthenticated) && isEmptyResult(res)
 	}
 	return false
 }
@@ -521,6 +527,20 @@ func TestCrossTenant_RunnerCatchesLeaks(t *testing.T) {
 		for _, label := range []string{"member", "device", "admin", "auth-off-anon"} {
 			assert.True(t, hasProblem(problems, label), "want a problem for %s, got %q", label, problems)
 		}
+	})
+
+	t.Run("unauthenticated_with_data", func(t *testing.T) {
+		problems := crossTenantProblems(t, crossTenantCase{
+			field:    "selftest.unauthenticated_with_data",
+			outsider: outcomeDenied,
+			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
+				if err := w.r.ensureProjectAccess(ctx, rows.project.ID); errors.Is(err, ErrNotAuthenticated) {
+					return rows.look, err
+				}
+				return checked(func(_ *tenantWorld, rows *tenantRows) string { return rows.project.ID })(ctx, w, rows)
+			},
+		})
+		assert.True(t, hasProblem(problems, "anon"), "want a problem for anon, got %q", problems)
 	})
 
 	t.Run("isEmptyResult", func(t *testing.T) {
