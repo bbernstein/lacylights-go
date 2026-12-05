@@ -458,7 +458,7 @@ func TestReloadBroadcastAddress_ChangesAddress(t *testing.T) {
 	defer service.Stop()
 
 	// Change to a different address
-	err = service.ReloadBroadcastAddress("192.168.1.255")
+	err = service.ReloadBroadcastAddress("127.0.0.2")
 	if err != nil {
 		t.Fatalf("ReloadBroadcastAddress() error: %v", err)
 	}
@@ -469,8 +469,8 @@ func TestReloadBroadcastAddress_ChangesAddress(t *testing.T) {
 	}
 
 	// Should have new broadcast address
-	if service.GetBroadcastAddress() != "192.168.1.255" {
-		t.Errorf("GetBroadcastAddress() = %s, want 192.168.1.255", service.GetBroadcastAddress())
+	if service.GetBroadcastAddress() != "127.0.0.2" {
+		t.Errorf("GetBroadcastAddress() = %s, want 127.0.0.2", service.GetBroadcastAddress())
 	}
 }
 
@@ -539,7 +539,7 @@ func TestArtNetEnableDisableCycle(t *testing.T) {
 	}
 
 	// Re-enable with different address
-	err = service.ReloadBroadcastAddress("192.168.1.255")
+	err = service.ReloadBroadcastAddress("127.0.0.2")
 	if err != nil {
 		t.Fatalf("Second ReloadBroadcastAddress() error: %v", err)
 	}
@@ -548,8 +548,8 @@ func TestArtNetEnableDisableCycle(t *testing.T) {
 		t.Error("Should be enabled after second ReloadBroadcastAddress")
 	}
 
-	if service.GetBroadcastAddress() != "192.168.1.255" {
-		t.Errorf("GetBroadcastAddress() = %s, want 192.168.1.255", service.GetBroadcastAddress())
+	if service.GetBroadcastAddress() != "127.0.0.2" {
+		t.Errorf("GetBroadcastAddress() = %s, want 127.0.0.2", service.GetBroadcastAddress())
 	}
 }
 
