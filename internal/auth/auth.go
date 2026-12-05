@@ -20,12 +20,13 @@ var emailRegex = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]{2,}$`)
 
 // Service provides authentication functionality.
 type Service struct {
-	db              *gorm.DB
-	jwt             *JWTService
-	sessionManager  *session.Manager
-	passwordMinLen  int
-	enabled         bool
-	deviceAuthEnabled bool
+	db                   *gorm.DB
+	jwt                  *JWTService
+	sessionManager       *session.Manager
+	passwordMinLen       int
+	enabled              bool
+	deviceAuthEnabled    bool
+	registrationDisabled bool
 }
 
 // Config holds configuration for the auth service.
@@ -50,20 +51,25 @@ type Config struct {
 	// Feature flags
 	Enabled           bool
 	DeviceAuthEnabled bool
+	// RegistrationDisabled turns off self sign-up (Register); zero value keeps it open.
+	// Any future path that creates an account for a caller who is not signed in
+	// (for example Apple sign-in or device authorization) must check it too.
+	RegistrationDisabled bool
 }
 
 // Errors
 var (
-	ErrAuthDisabled       = errors.New("authentication is not enabled")
-	ErrUserNotFound       = errors.New("user not found")
-	ErrUserExists         = errors.New("user already exists")
-	ErrInvalidCredentials = errors.New("invalid email or password")
-	ErrInvalidEmail       = errors.New("invalid email format")
-	ErrAccountLocked      = errors.New("account is locked")
-	ErrAccountInactive    = errors.New("account is inactive")
-	ErrPasswordTooShort   = errors.New("password is too short")
-	ErrSessionNotFound    = errors.New("session not found")
-	ErrSessionExpired     = errors.New("session has expired")
+	ErrAuthDisabled         = errors.New("authentication is not enabled")
+	ErrUserNotFound         = errors.New("user not found")
+	ErrUserExists           = errors.New("user already exists")
+	ErrInvalidCredentials   = errors.New("invalid email or password")
+	ErrInvalidEmail         = errors.New("invalid email format")
+	ErrAccountLocked        = errors.New("account is locked")
+	ErrAccountInactive      = errors.New("account is inactive")
+	ErrPasswordTooShort     = errors.New("password is too short")
+	ErrSessionNotFound      = errors.New("session not found")
+	ErrSessionExpired       = errors.New("session has expired")
+	ErrRegistrationDisabled = errors.New("sign-up is turned off on this server; ask an administrator to create an account")
 )
 
 // NewService creates a new authentication service.
@@ -89,12 +95,13 @@ func NewService(cfg Config) (*Service, error) {
 	}
 
 	return &Service{
-		db:                cfg.DB,
-		jwt:               jwtService,
-		sessionManager:    sessionManager,
-		passwordMinLen:    passwordMinLen,
-		enabled:           cfg.Enabled,
-		deviceAuthEnabled: cfg.DeviceAuthEnabled,
+		db:                   cfg.DB,
+		jwt:                  jwtService,
+		sessionManager:       sessionManager,
+		passwordMinLen:       passwordMinLen,
+		enabled:              cfg.Enabled,
+		deviceAuthEnabled:    cfg.DeviceAuthEnabled,
+		registrationDisabled: cfg.RegistrationDisabled,
 	}, nil
 }
 
@@ -106,6 +113,17 @@ func (s *Service) IsEnabled() bool {
 // IsDeviceAuthEnabled returns whether device authentication is enabled.
 func (s *Service) IsDeviceAuthEnabled() bool {
 	return s.deviceAuthEnabled
+}
+
+// IsRegistrationAllowed reports only the sign-up switch
+// (AUTH_ALLOW_REGISTRATION). Like IsDeviceAuthEnabled, it does not look at
+// whether auth is on: when auth is off, Register fails with ErrAuthDisabled
+// no matter what this returns, so callers must also check IsEnabled.
+// No server code calls it yet. It is kept for the planned follow-up that
+// lets the login screen read the setting (authSettings.allowRegistration),
+// which reports IsEnabled() && IsRegistrationAllowed().
+func (s *Service) IsRegistrationAllowed() bool {
+	return !s.registrationDisabled
 }
 
 // RegisterInput holds input for registering a new user.
@@ -128,6 +146,12 @@ type AuthResult struct {
 func (s *Service) Register(ctx context.Context, input RegisterInput, ipAddress, userAgent *string) (*AuthResult, error) {
 	if !s.enabled {
 		return nil, ErrAuthDisabled
+	}
+
+	// Refuse before any validation or lookup, so a refused call reveals
+	// nothing about existing accounts and writes nothing.
+	if s.registrationDisabled {
+		return nil, ErrRegistrationDisabled
 	}
 
 	// Validate email format
@@ -159,11 +183,11 @@ func (s *Service) Register(ctx context.Context, input RegisterInput, ipAddress, 
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Create user
 		user = models.User{
-			ID:        cuid.New(),
-			Email:     input.Email,
-			Name:      input.Name,
-			Role:      "USER",
-			IsActive:  true,
+			ID:       cuid.New(),
+			Email:    input.Email,
+			Name:     input.Name,
+			Role:     "USER",
+			IsActive: true,
 		}
 		if err := tx.Create(&user).Error; err != nil {
 			return err

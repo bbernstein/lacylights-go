@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"fmt"
 	"log"
 	"math"
 	"os"
@@ -915,5 +916,89 @@ func TestGetEnvLimit_LargeValueClampsToPlatformInt(t *testing.T) {
 	}
 	if buf.Len() != 0 {
 		t.Errorf("expected no warning for a large valid value, got %q", buf.String())
+	}
+}
+
+func TestGetEnvBoolFailClosed(t *testing.T) {
+	// A switch that guards access must not turn itself on from a typo:
+	// an unrecognized value means false and logs a warning.
+	const key = "LACYLIGHTS_TEST_FAIL_CLOSED"
+	tests := []struct {
+		name     string
+		set      bool
+		value    string
+		def      bool
+		want     bool
+		wantWarn bool
+	}{
+		{"unset uses default true", false, "", true, true, false},
+		{"unset uses default false", false, "", false, false, false},
+		{"empty uses default", true, "", true, true, false},
+		{"true", true, "true", true, true, false},
+		{"one", true, "1", false, true, false},
+		{"false", true, "false", true, false, false},
+		{"zero", true, "0", true, false, false},
+		{"garbage is off", true, "no", true, false, true},
+		{"garbage is off 2", true, "off", true, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			prevOut, prevFlags := log.Writer(), log.Flags()
+			log.SetOutput(&buf)
+			log.SetFlags(0)
+			t.Cleanup(func() {
+				log.SetOutput(prevOut)
+				log.SetFlags(prevFlags)
+			})
+			if tt.set {
+				t.Setenv(key, tt.value)
+			} else {
+				t.Setenv(key, "") // registers restore on cleanup
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatalf("unsetenv: %v", err)
+				}
+			}
+			if got := getEnvBoolFailClosed(key, tt.def); got != tt.want {
+				t.Errorf("getEnvBoolFailClosed(%q set=%v, default %v) = %v, want %v", tt.value, tt.set, tt.def, got, tt.want)
+			}
+			out := buf.String()
+			if tt.wantWarn {
+				if !strings.Contains(out, key) || !strings.Contains(out, fmt.Sprintf("%q", tt.value)) || !strings.Contains(out, "treating it as false") {
+					t.Errorf("expected warning naming %s=%q and 'treating it as false', got %q", key, tt.value, out)
+				}
+			} else if out != "" {
+				t.Errorf("expected no warning for %q, got %q", tt.value, out)
+			}
+		})
+	}
+}
+
+func TestLoad_AuthAllowRegistration(t *testing.T) {
+	tests := []struct {
+		name  string
+		set   bool
+		value string
+		want  bool
+	}{
+		{"default when unset is open", false, "", true},
+		{"false turns sign-up off", true, "false", false},
+		{"true keeps sign-up open", true, "true", true},
+		{"unrecognized value turns sign-up off", true, "nope", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.set {
+				t.Setenv("AUTH_ALLOW_REGISTRATION", tt.value)
+			} else {
+				t.Setenv("AUTH_ALLOW_REGISTRATION", "")
+				if err := os.Unsetenv("AUTH_ALLOW_REGISTRATION"); err != nil {
+					t.Fatalf("unsetenv: %v", err)
+				}
+			}
+			if got := Load().AuthAllowRegistration; got != tt.want {
+				t.Errorf("AUTH_ALLOW_REGISTRATION=%q (set=%v): AuthAllowRegistration = %v, want %v", tt.value, tt.set, got, tt.want)
+			}
+		})
 	}
 }
