@@ -4581,6 +4581,10 @@ func (r *mutationResolver) SetArtNetEnabled(ctx context.Context, enabled bool, f
 
 // ConnectWiFi is the resolver for the connectWiFi field.
 func (r *mutationResolver) ConnectWiFi(ctx context.Context, ssid string, password *string) (*generated.WiFiConnectionResult, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	result, err := r.WiFiService.ConnectToNetwork(ctx, ssid, password)
 	if err != nil {
 		return nil, err
@@ -4594,6 +4598,10 @@ func (r *mutationResolver) ConnectWiFi(ctx context.Context, ssid string, passwor
 
 // DisconnectWiFi is the resolver for the disconnectWiFi field.
 func (r *mutationResolver) DisconnectWiFi(ctx context.Context) (*generated.WiFiConnectionResult, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	result, err := r.WiFiService.Disconnect(ctx)
 	if err != nil {
 		return nil, err
@@ -4607,6 +4615,10 @@ func (r *mutationResolver) DisconnectWiFi(ctx context.Context) (*generated.WiFiC
 
 // SetWiFiEnabled is the resolver for the setWiFiEnabled field.
 func (r *mutationResolver) SetWiFiEnabled(ctx context.Context, enabled bool) (*generated.WiFiStatus, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	status, err := r.WiFiService.SetWiFiEnabled(ctx, enabled)
 	if err != nil {
 		return nil, err
@@ -4616,11 +4628,19 @@ func (r *mutationResolver) SetWiFiEnabled(ctx context.Context, enabled bool) (*g
 
 // ForgetWiFiNetwork is the resolver for the forgetWiFiNetwork field.
 func (r *mutationResolver) ForgetWiFiNetwork(ctx context.Context, ssid string) (bool, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return false, err
+	}
 	return r.WiFiService.ForgetNetwork(ctx, ssid)
 }
 
 // StartAPMode is the resolver for the startAPMode field.
 func (r *mutationResolver) StartAPMode(ctx context.Context) (*generated.WiFiModeResult, error) {
+	// Admin, or a program on this host such as the Pi's Wi-Fi recovery scripts.
+	if err := r.requireAdminOrDirectLoopback(ctx); err != nil {
+		return nil, err
+	}
 	result, err := r.WiFiService.StartAPMode(ctx)
 	if err != nil {
 		return nil, err
@@ -4635,6 +4655,10 @@ func (r *mutationResolver) StartAPMode(ctx context.Context) (*generated.WiFiMode
 
 // StopAPMode is the resolver for the stopAPMode field.
 func (r *mutationResolver) StopAPMode(ctx context.Context, connectToSsid *string) (*generated.WiFiModeResult, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 	result, err := r.WiFiService.StopAPMode(ctx, connectToSsid)
 	if err != nil {
 		return nil, err
@@ -4649,6 +4673,10 @@ func (r *mutationResolver) StopAPMode(ctx context.Context, connectToSsid *string
 
 // ResetAPTimeout is the resolver for the resetAPTimeout field.
 func (r *mutationResolver) ResetAPTimeout(ctx context.Context) (bool, error) {
+	// Host-wide setting: admin only when auth is on.
+	if err := r.requireAdmin(ctx); err != nil {
+		return false, err
+	}
 	return r.WiFiService.ResetAPTimeout(ctx)
 }
 
