@@ -57,6 +57,8 @@ package resolvers
 //     or a name ending in Id or Ids) must be typed ID, and a field outside
 //     project(...) must not take a project's row (see
 //     TestTenancy_OnlyProjectFieldsTakeProjectRows);
+//   - a ref whose path ends in bare id or ids names the entity in the field
+//     name (deleteCue takes a cue; see tenancyBareIDEntity);
 //   - <entity> is one of tenancyEntities. "scope" is the look, cue list or
 //     look board chosen by another argument; "library" is a fixture
 //     definition or mode ID; "userGroup" is a user group ID and is used only
@@ -152,8 +154,8 @@ var tenancyTodoFields = []string{
 }
 
 // tenancyArgEntities gives the entity a ref must use when its path ends in one
-// of these names. Bare id and ids are not checked by name, and groupId is
-// handled by tenancyGroupIDEntity. A ref whose path ends in any other name
+// of these names. Bare id and ids are checked by field name instead (see
+// tenancyBareIDEntity), and groupId is handled by tenancyGroupIDEntity. A ref whose path ends in any other name
 // fails TestTenancy_RefEntityMatchesArgName until the name is added here.
 // Outside project(...) lines, TestTenancy_OnlyProjectFieldsTakeProjectRows
 // uses this map to find arguments that name a project's row, and fails on an
@@ -657,12 +659,70 @@ func TestTenancy_ProjectRefsAreComplete(t *testing.T) {
 	}
 }
 
+// tenancyBareIDOverrides gives the entity of a bare id or ids ref for the few
+// fields whose name does not say it (see tenancyBareIDEntity). Each entry
+// must be used and must differ from what the field name gives.
+var tenancyBareIDOverrides = map[string]string{
+	// The id is the effect channel to remove, not the effect fixture.
+	"Mutation.removeChannelFromEffectFixture": "effectChannel",
+}
+
+// tenancyBareIDEntity returns the entity a bare id or ids ref of the field key
+// must name: the tenancyBareIDOverrides entry, or else
+// tenancyBareIDEntityFromName.
+func tenancyBareIDEntity(key string) string {
+	if entity, ok := tenancyBareIDOverrides[key]; ok {
+		return entity
+	}
+	return tenancyBareIDEntityFromName(key)
+}
+
+// tenancyBareIDEntityFromName returns the longest project-row entity whose
+// name appears in the field name, ignoring case (deleteCue gives cue,
+// updateEffectChannel gives effectChannel, not effect). It returns "" when no
+// entity name appears. scope, library and userGroup are never named by a bare
+// id, so they are skipped.
+func tenancyBareIDEntityFromName(key string) string {
+	_, field, _ := strings.Cut(key, ".")
+	field = strings.ToLower(field)
+	best := ""
+	for _, entity := range slices.Sorted(maps.Keys(tenancyEntities)) {
+		switch entity {
+		case "scope", "library", "userGroup":
+			continue
+		}
+		if len(entity) > len(best) && strings.Contains(field, strings.ToLower(entity)) {
+			best = entity
+		}
+	}
+	return best
+}
+
+func TestTenancy_BareIDEntity(t *testing.T) {
+	for key, want := range map[string]string{
+		"Mutation.deleteCue":                      "cue",
+		"Mutation.deleteCueList":                  "cueList",
+		"Query.cuesByIds":                         "cue",
+		"Mutation.updateEffectChannel":            "effectChannel",
+		"Mutation.updateEffectFixture":            "effectFixture",
+		"Mutation.bulkDeleteFixtureGroups":        "fixtureGroup",
+		"Mutation.deleteFixtureInstance":          "fixture",
+		"Query.lookBoardButton":                   "lookBoardButton",
+		"Mutation.removeChannelFromEffectFixture": "effectChannel",
+		"Query.me": "",
+	} {
+		assert.Equal(t, want, tenancyBareIDEntity(key), key)
+	}
+	assert.Equal(t, "effectFixture", tenancyBareIDEntityFromName("Mutation.removeChannelFromEffectFixture"))
+}
+
 func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
 	classes := readTenancyGolden(t)
 	schema := authGateSchema()
 	fields := rootFieldsByKey(schema)
 
 	var userGroupRefs []string
+	usedOverrides := make(map[string]bool)
 	for _, key := range tenancyKeysOfClass(classes, tenancyProject) {
 		def := fields[key]
 		if def == nil {
@@ -682,13 +742,27 @@ func TestTenancy_RefEntityMatchesArgName(t *testing.T) {
 			case "groupId":
 				want, ok = tenancyGroupIDEntity(parent), true
 			case "id", "ids":
-				continue // Bare id and ids are not checked by name.
+				// The name "id" does not say which row it is, so the
+				// field name does: deleteCue takes a cue.
+				want = tenancyBareIDEntity(key)
+				if _, over := tenancyBareIDOverrides[key]; over {
+					usedOverrides[key] = true
+				}
+				if !assert.NotEmpty(t, want, "%s: ref %s: the field name names no entity; add %s to tenancyBareIDOverrides", key, ref, key) {
+					continue
+				}
+				ok = true
 			}
 			if !assert.True(t, ok, "%s: ref %s: add %s to tenancyArgEntities", key, ref, last) {
 				continue
 			}
 			assert.Equal(t, want, ref.entity, "%s: ref %s should name a %s", key, ref, want)
 		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(tenancyBareIDOverrides)) {
+		assert.True(t, usedOverrides[key], "tenancyBareIDOverrides entry %q is not used by a bare id or ids ref; remove it", key)
+		assert.NotEqual(t, tenancyBareIDEntityFromName(key), tenancyBareIDOverrides[key],
+			"tenancyBareIDOverrides entry %q is the same as the field name gives; remove it", key)
 	}
 	assert.Equal(t, []string{"Mutation.updateProject userGroup:input.groupId"}, userGroupRefs,
 		"userGroup is only for Mutation.updateProject's input.groupId")

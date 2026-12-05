@@ -184,11 +184,14 @@ func (o tenantOutcome) expect() string {
 
 // crossTenantCase is one root field checked by the cross-tenant runner.
 type crossTenantCase struct {
-	field     string // golden key, e.g. "Query.lookBoard"
-	mutates   bool   // true: every call gets a fresh world
-	outsider  tenantOutcome
-	call      func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error)
-	unchanged func(t *testing.T, w *tenantWorld, rows *tenantRows) // run after each call that is not allowed; required for Mutation rows
+	field    string // golden key, e.g. "Query.lookBoard"
+	mutates  bool   // true: every call gets a fresh world
+	outsider tenantOutcome
+	call     func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error)
+	// unchanged runs after each call that is not allowed. It returns "" when
+	// the call left the data alone, or else what changed (reported as a
+	// problem). Required for Mutation rows.
+	unchanged func(w *tenantWorld, rows *tenantRows) string
 }
 
 // crossTenantCases lists the root fields checked by TestCrossTenant_Runner.
@@ -238,9 +241,8 @@ func crossTenantCases() []crossTenantCase {
 			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
 				return m(w).DeleteFixtureGroup(ctx, rows.fixtureGroup.ID)
 			},
-			unchanged: func(t *testing.T, w *tenantWorld, rows *tenantRows) {
-				assert.EqualValues(t, 1, countRows(t, w.r.db, "fixture_groups", "id = ?", rows.fixtureGroup.ID),
-					"fixture group %s must still exist", rows.fixtureGroup.ID)
+			unchanged: func(w *tenantWorld, rows *tenantRows) string {
+				return tenantRowMissing(w, "fixture_groups", rows.fixtureGroup.ID)
 			},
 		},
 	}
@@ -270,6 +272,19 @@ func crossTenantIdentities() []crossTenantIdentity {
 		{"nogroups", func(w *tenantWorld, _, _ *tenantSide) context.Context { return w.nogroups }, outsider, outsider},
 		{"anon", func(w *tenantWorld, _, _ *tenantSide) context.Context { return w.anon }, unauthenticated, unauthenticated},
 	}
+}
+
+// tenantRowMissing returns "" when the row with this id is still in table,
+// or else a short message saying it is gone. For unchanged checks.
+func tenantRowMissing(w *tenantWorld, table, id string) string {
+	var n int64
+	if err := w.r.db.Table(table).Where("id = ?", id).Count(&n).Error; err != nil {
+		return fmt.Sprintf("count %s: %v", table, err)
+	}
+	if n != 1 {
+		return fmt.Sprintf("%s row %s is gone", table, id)
+	}
+	return ""
 }
 
 // tenantSideNamed returns w.t1 or w.t2.
@@ -306,7 +321,9 @@ func crossTenantProblems(t *testing.T, c crossTenantCase) []string {
 				label, side, want, describeTenantResult(res), err))
 		}
 		if want != expectAllowed && c.unchanged != nil {
-			c.unchanged(t, w, rows)
+			if changed := c.unchanged(w, rows); changed != "" {
+				problems = append(problems, fmt.Sprintf("%s on %s: data changed: %s", label, side, changed))
+			}
 		}
 	}
 
@@ -577,6 +594,43 @@ func TestCrossTenant_RunnerCatchesLeaks(t *testing.T) {
 		}
 		assert.Contains(t, strings.Join(problems, "\n"), "admin on orphan",
 			"an admin refused on the project with no group must be reported")
+	})
+
+	t.Run("changes_then_refuses", func(t *testing.T) {
+		// Deletes the fixture group, then returns the refusal: the error is
+		// right, but the data changed, so the unchanged check must report it.
+		problems := crossTenantProblems(t, crossTenantCase{
+			field:    "selftest.changes_then_refuses",
+			outsider: outcomeDenied,
+			mutates:  true,
+			call: func(ctx context.Context, w *tenantWorld, rows *tenantRows) (any, error) {
+				err := w.r.ensureProjectAccess(ctx, rows.project.ID)
+				if err == nil {
+					return rows.look, nil
+				}
+				if dbErr := w.r.db.Delete(&models.FixtureGroup{}, "id = ?", rows.fixtureGroup.ID).Error; dbErr != nil {
+					return nil, dbErr
+				}
+				return nil, err
+			},
+			unchanged: func(w *tenantWorld, rows *tenantRows) string {
+				return tenantRowMissing(w, "fixture_groups", rows.fixtureGroup.ID)
+			},
+		})
+		for _, label := range []string{"other-member", "other-device", "nogroups", "anon"} {
+			assert.True(t, hasProblem(problems, label), "want a problem for %s, got %q", label, problems)
+		}
+		for _, p := range problems {
+			assert.Contains(t, p, ": data changed: fixture_groups row ", "only the unchanged check should fail")
+		}
+		// Allowed calls are not checked: the owner's member and device on
+		// their own rows, and the admin everywhere.
+		for _, side := range []string{"t1", "t2"} {
+			assert.False(t, hasProblemOn(problems, "member", side), "member on %s is allowed", side)
+			assert.False(t, hasProblemOn(problems, "device", side), "device on %s is allowed", side)
+		}
+		assert.False(t, hasProblem(problems, "admin"), "admin is allowed")
+		assert.True(t, hasProblemOn(problems, "member", "orphan"), "member on orphan is refused, so it is checked")
 	})
 
 	t.Run("unauthenticated_with_data", func(t *testing.T) {
