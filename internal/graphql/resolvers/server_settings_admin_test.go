@@ -271,8 +271,13 @@ func (s *stubWiFiExecutor) actionCalls() []string {
 var _ wifi.CommandExecutor = (*stubWiFiExecutor)(nil)
 
 // useStubWiFi installs a stub command executor in the resolver's Wi-Fi
-// service. Call it before any Wi-Fi or AP mutation, so no test ever runs
-// nmcli (or any other command) on the host.
+// service. Call it before any Wi-Fi or AP mutation, so no mutation under test
+// runs nmcli (or any other command) on the host.
+//
+// One exception: wifi.NewService starts a read-only mode check
+// (wifiModeDetectCall) 100 ms after the resolver is built. If test setup takes
+// longer than that, the check runs with the real executor before this stub is
+// installed. It only reads the active connections and changes nothing.
 func useStubWiFi(t *testing.T, r *Resolver) *stubWiFiExecutor {
 	t.Helper()
 	stub := &stubWiFiExecutor{}
