@@ -47,6 +47,7 @@ type authGateServer struct {
 	db        *gorm.DB
 	auth      *auth.Service
 	projectID string
+	dmx       *dmx.Service
 }
 
 func startAuthGateServer(t *testing.T) *authGateServer {
@@ -90,6 +91,8 @@ func startAuthGateServerWith(t *testing.T, configure func(*auth.Config)) *authGa
 
 	dmxCfg := dmx.DefaultConfig()
 	dmxCfg.Enabled = false
+	// Loopback only: this service is never initialized, so nothing is sent.
+	dmxCfg.BroadcastAddr = "127.0.0.1"
 	dmxService := dmx.NewService(dmxCfg)
 	t.Cleanup(dmxService.Stop)
 	fadeEngine := modulator.NewEngine(dmxService, 60)
@@ -105,7 +108,7 @@ func startAuthGateServerWith(t *testing.T, configure func(*auth.Config)) *authGa
 
 	project := models.Project{ID: cuid.New(), Name: authGateProjectName}
 	require.NoError(t, db.Create(&project).Error)
-	return &authGateServer{url: ts.URL, db: db, auth: svc, projectID: project.ID}
+	return &authGateServer{url: ts.URL, db: db, auth: svc, projectID: project.ID, dmx: dmxService}
 }
 
 // renameProject runs updateProject over HTTP and returns the response body.
