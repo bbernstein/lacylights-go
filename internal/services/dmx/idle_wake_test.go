@@ -90,9 +90,27 @@ func TestFirstChangeAfterIdleIsSentAtHighRate(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// Give the loop time to rebuild its ticker at the idle rate. Without this
-	// wait the old code could pass by luck.
-	time.Sleep(30 * time.Millisecond)
+	// Line up with the idle ticker so the next idle send is far away. Empty the
+	// socket of earlier packets, then wait for one idle send. A change made
+	// shortly after it has the next idle send half a second off, so only the
+	// wake fix can get it out inside wakeLimit. Without this the old code
+	// could pass whenever an idle send happened to land close to the change.
+	buf := make([]byte, 2048)
+	for {
+		if err := listener.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+			t.Fatalf("SetReadDeadline: %v", err)
+		}
+		if _, _, err := listener.ReadFromUDP(buf); err != nil {
+			break
+		}
+	}
+	if err := listener.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatalf("SetReadDeadline: %v", err)
+	}
+	if _, _, err := listener.ReadFromUDP(buf); err != nil {
+		t.Fatalf("no idle send seen: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
 
 	const wakeLimit = 150 * time.Millisecond
 	idleInterval := time.Second / time.Duration(cfg.IdleRateHz)
@@ -103,7 +121,6 @@ func TestFirstChangeAfterIdleIsSentAtHighRate(t *testing.T) {
 		t.Fatalf("SetReadDeadline: %v", err)
 	}
 
-	buf := make([]byte, 2048)
 	for {
 		n, _, err := listener.ReadFromUDP(buf)
 		if err != nil {
