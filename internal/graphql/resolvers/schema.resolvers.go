@@ -4505,7 +4505,7 @@ func (r *mutationResolver) UpdateFadeUpdateRate(ctx context.Context, rateHz int)
 	}
 
 	// Save the setting to the database
-	_, err := r.SettingRepo.Upsert(ctx, "fade_update_rate_hz", fmt.Sprintf("%d", rateHz))
+	_, err := r.SettingRepo.Upsert(ctx, modulator.FadeUpdateRateSettingKey, fmt.Sprintf("%d", rateHz))
 	if err != nil {
 		return false, fmt.Errorf("failed to save fade update rate setting: %w", err)
 	}
