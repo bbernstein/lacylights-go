@@ -294,7 +294,7 @@ The fade engine (`internal/services/fade/`) handles smooth DMX transitions:
 | `ARTNET_BROADCAST` | `""` | Broadcast address for Art-Net |
 | `DMX_UNIVERSE_COUNT` | `4` | Number of DMX universes |
 | `DMX_REFRESH_RATE` | `60` | DMX refresh rate (Hz) |
-| `FADE_UPDATE_RATE` | `60` | Fade engine update rate (Hz) |
+| `FADE_UPDATE_RATE` | `60` | Fade engine update rate (Hz). Saved on first boot; after that a saved `fade_update_rate_hz` setting wins over this variable (a warning is logged if they differ) |
 | `CORS_ORIGIN` | `http://localhost:3000` | Allowed CORS origin |
 | `CORS_ALLOW_ALL` | `false` | Allow all CORS origins (E2E testing only) |
 | `OFL_IMPORT_ENABLED` | `true` | Auto-import OFL fixtures on startup |

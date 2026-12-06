@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -4455,7 +4456,20 @@ func (r *mutationResolver) UpdateSetting(ctx context.Context, input generated.Up
 	if err := r.requireAdmin(ctx); err != nil {
 		return nil, err
 	}
-	setting, err := r.SettingRepo.Upsert(ctx, input.Key, input.Value)
+
+	// The fade update rate must be a whole number in the allowed range, saved
+	// in plain form. It applies at the next start; updateFadeUpdateRate is the
+	// live path.
+	value := input.Value
+	if input.Key == modulator.FadeUpdateRateSettingKey {
+		rate, err := modulator.ParseUpdateRateHz(input.Value)
+		if err != nil {
+			return nil, err
+		}
+		value = strconv.Itoa(rate)
+	}
+
+	setting, err := r.SettingRepo.Upsert(ctx, input.Key, value)
 	if err != nil {
 		return nil, err
 	}
@@ -4481,8 +4495,8 @@ func (r *mutationResolver) UpdateFadeUpdateRate(ctx context.Context, rateHz int)
 	}
 
 	// Validate the rate
-	if rateHz < 1 || rateHz > 240 {
-		return false, fmt.Errorf("fade update rate must be between 1 and 240 Hz")
+	if err := modulator.ValidateUpdateRateHz(rateHz); err != nil {
+		return false, err
 	}
 
 	// Update the fade engine
@@ -4491,7 +4505,7 @@ func (r *mutationResolver) UpdateFadeUpdateRate(ctx context.Context, rateHz int)
 	}
 
 	// Save the setting to the database
-	_, err := r.SettingRepo.Upsert(ctx, "fade_update_rate_hz", fmt.Sprintf("%d", rateHz))
+	_, err := r.SettingRepo.Upsert(ctx, modulator.FadeUpdateRateSettingKey, fmt.Sprintf("%d", rateHz))
 	if err != nil {
 		return false, fmt.Errorf("failed to save fade update rate setting: %w", err)
 	}
