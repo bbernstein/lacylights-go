@@ -278,7 +278,8 @@ func (s *Service) transmitLoop() {
 		case <-s.stopChan:
 			return
 		case <-s.resetTickerChan:
-			// Immediately reset ticker when rate changes (e.g., from ForceImmediateTransmission)
+			// Immediately reset ticker when rate changes (sent by triggerHighRate on
+			// the idle-to-high switch, and by ForceImmediateTransmission)
 			s.mu.RLock()
 			currentRate := s.currentRate
 			s.mu.RUnlock()

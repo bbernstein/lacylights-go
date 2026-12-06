@@ -64,7 +64,8 @@ func TestForceImmediateTransmissionFromIdleQueuesTickerReset(t *testing.T) {
 }
 
 // Every public path that can change output must wake the send loop from idle,
-// not only the two paths tested above.
+// not only the two paths tested above. The two Clear cases need an override to
+// exist first; it is written straight into the map so the service stays idle.
 func TestEveryEntryPointWakesLoopFromIdle(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -76,6 +77,14 @@ func TestEveryEntryPointWakesLoopFromIdle(t *testing.T) {
 		{"TriggerChangeDetection", func(s *Service) { s.TriggerChangeDetection() }},
 		{"ForceImmediateTransmission", func(s *Service) { s.ForceImmediateTransmission() }},
 		{"FadeToBlack", func(s *Service) { s.FadeToBlack() }},
+		{"ClearChannelOverride", func(s *Service) {
+			s.channelOverrides["1:1"] = 10
+			s.ClearChannelOverride(1, 1)
+		}},
+		{"ClearAllOverrides", func(s *Service) {
+			s.channelOverrides["1:1"] = 10
+			s.ClearAllOverrides()
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
