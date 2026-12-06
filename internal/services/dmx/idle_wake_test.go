@@ -63,6 +63,31 @@ func TestForceImmediateTransmissionFromIdleQueuesTickerReset(t *testing.T) {
 	}
 }
 
+// Every public path that can change output must wake the send loop from idle,
+// not only the two paths tested above.
+func TestEveryEntryPointWakesLoopFromIdle(t *testing.T) {
+	cases := []struct {
+		name    string
+		trigger func(*Service)
+	}{
+		{"SetChannelValue", func(s *Service) { s.SetChannelValue(1, 1, 10) }},
+		{"SetChannelOverride", func(s *Service) { s.SetChannelOverride(1, 1, 10) }},
+		{"SetAllChannels", func(s *Service) { s.SetAllChannels(1, []byte{1, 2, 3}) }},
+		{"TriggerChangeDetection", func(s *Service) { s.TriggerChangeDetection() }},
+		{"ForceImmediateTransmission", func(s *Service) { s.ForceImmediateTransmission() }},
+		{"FadeToBlack", func(s *Service) { s.FadeToBlack() }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewService(Config{Enabled: false, RefreshRateHz: 100, IdleRateHz: 2, HighRateDuration: 40 * time.Millisecond})
+			tc.trigger(svc)
+			if got := len(svc.resetTickerChan); got != 1 {
+				t.Fatalf("%s from idle queued %d ticker resets, want 1", tc.name, got)
+			}
+		})
+	}
+}
+
 func TestFirstChangeAfterIdleIsSentAtHighRate(t *testing.T) {
 	listener, port := listenLoopback(t)
 
