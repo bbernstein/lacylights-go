@@ -48,6 +48,21 @@ func TestTriggerHighRateDoesNotBlockWhenResetPending(t *testing.T) {
 	}
 }
 
+func TestForceImmediateTransmissionFromIdleQueuesTickerReset(t *testing.T) {
+	svc := NewService(Config{Enabled: false, RefreshRateHz: 100, IdleRateHz: 2})
+
+	svc.ForceImmediateTransmission() // straight from idle, no SetChannelValue first
+	if got := len(svc.resetTickerChan); got != 1 {
+		t.Fatalf("ForceImmediateTransmission from idle queued %d ticker resets, want 1", got)
+	}
+	<-svc.resetTickerChan
+
+	svc.ForceImmediateTransmission() // already high
+	if got := len(svc.resetTickerChan); got != 0 {
+		t.Fatalf("ForceImmediateTransmission at high rate queued %d ticker resets, want 0", got)
+	}
+}
+
 func TestFirstChangeAfterIdleIsSentAtHighRate(t *testing.T) {
 	listener, port := listenLoopback(t)
 

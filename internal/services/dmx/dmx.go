@@ -530,10 +530,12 @@ func (s *Service) TriggerChangeDetection() {
 // ForceImmediateTransmission forces an immediate Art-Net transmission.
 // This is used when we need to ensure the first frame of a fade is sent
 // immediately without waiting for the next transmitLoop tick.
+// When the service was idle, triggerHighRate also wakes transmitLoop, so the
+// following frames go out at the high rate.
 func (s *Service) ForceImmediateTransmission() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	wasInIdleMode := !s.isInHighRateMode
 	s.triggerHighRate()
 
 	// Immediately send Art-Net packets for any pending changes
@@ -541,19 +543,6 @@ func (s *Service) ForceImmediateTransmission() {
 	// pending changes (already marked dirty by SetChannelValue, etc.) are transmitted
 	if s.enabled && s.conn != nil && s.isDirty {
 		s.outputDMX()
-	}
-
-	s.mu.Unlock()
-
-	// If we were in idle mode, signal the transmitLoop to reset ticker immediately
-	// This ensures the next frame is sent at 60Hz, not 1Hz
-	if wasInIdleMode {
-		select {
-		case s.resetTickerChan <- struct{}{}:
-			// Signal sent successfully
-		default:
-			// Channel already has a pending signal, no need to send another
-		}
 	}
 }
 
