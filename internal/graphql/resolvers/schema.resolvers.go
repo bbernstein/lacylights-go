@@ -4515,7 +4515,7 @@ func (r *mutationResolver) UpdateFadeUpdateRate(ctx context.Context, rateHz int)
 
 // SetArtNetEnabled is the resolver for the setArtNetEnabled field.
 // When disabling, optionally fades to black then stops ArtNet transmission.
-// When enabling, restores ArtNet transmission with the saved broadcast address.
+// When enabling, uses the saved broadcast address, else the address the DMX service already holds (such as ARTNET_BROADCAST), else 255.255.255.255.
 // When the server runs with ARTNET_ENABLED=false (hard off), enabling returns
 // dmx.ErrArtNetHardOff and changes nothing; disabling still works.
 // Admin only when auth is enabled.
@@ -4566,15 +4566,16 @@ func (r *mutationResolver) SetArtNetEnabled(ctx context.Context, enabled bool, f
 			return nil, dmx.ErrArtNetHardOff
 		}
 
-		// Re-enable with saved broadcast address
+		// Re-enable with the saved address, else the address already held, else 255.255.255.255
 		broadcastSetting, err := r.SettingRepo.FindByKey(ctx, "artnet_broadcast_address")
 		if err != nil {
 			log.Printf("Warning: failed to load broadcast address setting: %v", err)
 		}
-		addr := "255.255.255.255"
-		if broadcastSetting != nil && broadcastSetting.Value != "" {
-			addr = broadcastSetting.Value
+		saved := ""
+		if broadcastSetting != nil {
+			saved = broadcastSetting.Value
 		}
+		addr := reenableBroadcastAddress(saved, r.DMXService.GetBroadcastAddress())
 
 		if err := r.DMXService.ReloadBroadcastAddress(addr); err != nil {
 			return nil, fmt.Errorf("failed to enable ArtNet: %w", err)
