@@ -149,7 +149,8 @@ func TestSetArtNetEnabled_ReenableSavedAddressBeatsHeld(t *testing.T) {
 
 // TestSetArtNetEnabled_HardOffReenableKeepsAddress checks the order rule for
 // ARTNET_ENABLED=false: the enable call is refused before anything changes,
-// so the address held by the DMX service stays as it was.
+// so the saved 127.0.0.1 is never applied and the DMX service's address stays
+// empty (the hard-off service starts with no address).
 func TestSetArtNetEnabled_HardOffReenableKeepsAddress(t *testing.T) {
 	c, resolver, cleanup := testSetup(t)
 	defer cleanup()
