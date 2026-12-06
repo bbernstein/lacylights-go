@@ -228,6 +228,7 @@ func TestLoadFadeUpdateRate_NoIgnoredWarningWhenEnvUnsetOrSame(t *testing.T) {
 	repo := newSettingRepo(t, map[string]string{modulator.FadeUpdateRateSettingKey: "45"})
 
 	// Env var not set: the configured 60 is just the default.
+	t.Setenv("FADE_UPDATE_RATE", "")
 	loadFadeUpdateRate(context.Background(), 60, repo)
 	// Env var set to the same value as the saved row.
 	t.Setenv("FADE_UPDATE_RATE", "45")
