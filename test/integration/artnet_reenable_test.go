@@ -19,6 +19,8 @@ import (
 // It uses only 127.0.0.1 and the service is never initialized, so nothing is sent.
 func TestSetArtNetEnabled_OffOnKeepsHeldAddress_Integration(t *testing.T) {
 	s := startAuthGateServer(t)
+	// Re-enabling opens a UDP socket; Stop() would not close it on a service that never ran.
+	t.Cleanup(s.dmx.DisableArtNet)
 	login, err := s.auth.Login(context.Background(), authGateAdminEmail, authGateAdminPassword, nil, nil)
 	require.NoError(t, err)
 
