@@ -69,6 +69,9 @@ func TestSetArtNetEnabled_ReenableKeepsHeldAddress(t *testing.T) {
 	if err := c.Post(`mutation { setArtNetEnabled(enabled: false) { enabled } }`, &offResp); err != nil {
 		t.Fatalf("setArtNetEnabled(false) error: %v", err)
 	}
+	if offResp.SetArtNetEnabled.Enabled || svc.IsEnabled() {
+		t.Fatalf("after setArtNetEnabled(false): enabled = %v (service %v), want false", offResp.SetArtNetEnabled.Enabled, svc.IsEnabled())
+	}
 
 	var resp struct {
 		SetArtNetEnabled struct {
