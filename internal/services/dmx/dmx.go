@@ -490,12 +490,27 @@ func (s *Service) ClearAllOverrides() {
 }
 
 // triggerHighRate immediately switches to high rate mode.
+// When it switches from idle to high rate, it also wakes transmitLoop, so the
+// next frame goes out at the high rate and not on the slow idle tick (go#171).
+// It must be called with s.mu held.
 func (s *Service) triggerHighRate() {
 	s.lastChangeTime = time.Now()
 	if !s.isInHighRateMode {
 		s.isInHighRateMode = true
 		s.currentRate = s.refreshRateHz
 		log.Printf("📡 DMX transmission: switching to high rate (%dHz) - active fade/transition", s.refreshRateHz)
+		s.signalTickerReset()
+	}
+}
+
+// signalTickerReset asks transmitLoop to rebuild its ticker from currentRate.
+// It is a non-blocking send on resetTickerChan: if a signal is already
+// pending, the loop will pick up the new rate anyway. The send must never
+// block, because callers hold s.mu.
+func (s *Service) signalTickerReset() {
+	select {
+	case s.resetTickerChan <- struct{}{}:
+	default:
 	}
 }
 
