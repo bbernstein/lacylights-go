@@ -4567,6 +4567,8 @@ func (r *mutationResolver) SetArtNetEnabled(ctx context.Context, enabled bool, f
 		}
 
 		// Re-enable with the saved address, else the address already held, else 255.255.255.255
+		// The held address is used but deliberately not saved to Settings, so a
+		// later ARTNET_BROADCAST change at start-up still takes effect.
 		broadcastSetting, err := r.SettingRepo.FindByKey(ctx, "artnet_broadcast_address")
 		if err != nil {
 			log.Printf("Warning: failed to load broadcast address setting: %v", err)

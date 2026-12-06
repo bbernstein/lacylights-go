@@ -114,6 +114,36 @@ func TestSetArtNetEnabled_ReenableKeepsHeldAddress(t *testing.T) {
 	}
 }
 
+// TestSetArtNetEnabled_ReenableSavedAddressBeatsHeld holds 127.0.0.1 in the
+// service but saves 127.0.0.2 in Settings. Re-enabling must use the saved one.
+func TestSetArtNetEnabled_ReenableSavedAddressBeatsHeld(t *testing.T) {
+	c, resolver, cleanup := testSetup(t)
+	defer cleanup()
+
+	_, port := listenLoopback(t)
+	svc := useLoopbackDMX(t, resolver, port)
+
+	if _, err := resolver.SettingRepo.Upsert(context.Background(), "artnet_broadcast_address", "127.0.0.2"); err != nil {
+		t.Fatalf("save broadcast address: %v", err)
+	}
+
+	var resp struct {
+		SetArtNetEnabled struct {
+			Enabled          bool   `json:"enabled"`
+			BroadcastAddress string `json:"broadcastAddress"`
+		} `json:"setArtNetEnabled"`
+	}
+	if err := c.Post(`mutation { setArtNetEnabled(enabled: true) { enabled broadcastAddress } }`, &resp); err != nil {
+		t.Fatalf("setArtNetEnabled(true) error: %v", err)
+	}
+	if got := svc.GetBroadcastAddress(); got != "127.0.0.2" {
+		t.Errorf("GetBroadcastAddress() = %q, want the saved %q", got, "127.0.0.2")
+	}
+	if resp.SetArtNetEnabled.BroadcastAddress != "127.0.0.2" {
+		t.Errorf("broadcastAddress = %q, want %q", resp.SetArtNetEnabled.BroadcastAddress, "127.0.0.2")
+	}
+}
+
 // TestSetArtNetEnabled_HardOffReenableKeepsAddress checks the order rule for
 // ARTNET_ENABLED=false: the enable call is refused before anything changes,
 // so the address held by the DMX service stays as it was.
