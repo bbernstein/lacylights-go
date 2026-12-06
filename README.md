@@ -37,7 +37,7 @@ DATABASE_URL="file:./data.db" PORT=4000 ./build/bin/server
 | `PORT` | `4000` | HTTP server port |
 | `DATABASE_URL` | `file:./lacylights.db` | SQLite database path |
 | `ARTNET_ENABLED` | `true` | Art-Net output on or off. `false` (or `0`) is a hard off: the server sends no Art-Net packets, ignores any broadcast address saved in Settings, and refuses to turn output on from the app. |
-| `ARTNET_BROADCAST` | unset | Art-Net broadcast address at start-up. A broadcast address saved in Settings replaces it. If neither is set, packets go only to this computer (localhost) until an address is saved, or until Art-Net is turned off and back on in Settings, which uses `255.255.255.255`. |
+| `ARTNET_BROADCAST` | unset | Art-Net broadcast address at start-up. A broadcast address saved in Settings replaces it. Turning Art-Net off and back on in Settings keeps this address. If neither is set, packets go only to this computer (localhost) until an address is saved, or until Art-Net is turned off and back on in Settings, which then uses `255.255.255.255`. |
 | `AUTH_ALLOW_REGISTRATION` | `true` | When sign-in is on (`AUTH_ENABLED=true`), whether anyone can create their own account. `false` turns off self sign-up: the register mutation is refused and admins create accounts instead. Existing accounts still sign in as usual. Unset or empty means `true`. Values Go reads as true or false (`true`/`false`, `1`/`0`, `t`/`f`) are used as given; any other value (for example `yes`, `on`, or a typo) also turns it off, with a warning in the log. |
 | `EXPORT_MAX_ROWS` | unset (unlimited) | Max data rows in one CSV/XLSX data export (a table, or a workbook's total) |
 | `EXPORT_MAX_CELLS` | unset (unlimited) | Max cells in a dynamic-width `LOOK_DETAILS` grid |
