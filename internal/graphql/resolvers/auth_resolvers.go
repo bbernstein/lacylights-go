@@ -202,9 +202,12 @@ func (r *Resolver) getAuthSettings(ctx context.Context) (*generated.AuthSettings
 	// Return auth settings with defaults
 	authEnabled := r.AuthService != nil && r.AuthService.IsEnabled()
 	deviceAuthEnabled := r.AuthService != nil && r.AuthService.IsDeviceAuthEnabled()
+	// Checking authEnabled first also keeps a nil AuthService from being called.
+	allowRegistration := authEnabled && r.AuthService.IsRegistrationAllowed()
 
 	return &generated.AuthSettings{
 		AuthEnabled:              authEnabled,
+		AllowRegistration:        allowRegistration,
 		AllowedMethods:           []string{"password"},
 		DeviceAuthEnabled:        deviceAuthEnabled,
 		SessionDurationHours:     24,

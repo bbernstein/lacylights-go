@@ -102,6 +102,7 @@ type ComplexityRoot struct {
 	}
 
 	AuthSettings struct {
+		AllowRegistration        func(childComplexity int) int
 		AllowedMethods           func(childComplexity int) int
 		AuthEnabled              func(childComplexity int) int
 		DeviceAuthEnabled        func(childComplexity int) int
@@ -1955,6 +1956,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.AuthPayload.User(childComplexity), true
 
+	case "AuthSettings.allowRegistration":
+		if e.ComplexityRoot.AuthSettings.AllowRegistration == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AuthSettings.AllowRegistration(childComplexity), true
 	case "AuthSettings.allowedMethods":
 		if e.ComplexityRoot.AuthSettings.AllowedMethods == nil {
 			break
@@ -9339,6 +9346,8 @@ Global authentication settings.
 type AuthSettings {
   "Whether authentication is enabled"
   authEnabled: Boolean!
+  "Whether people can create their own accounts with the register mutation. False when authentication is off or when the server turns sign-up off (AUTH_ALLOW_REGISTRATION). Admins can still create users."
+  allowRegistration: Boolean!
   "Allowed authentication methods"
   allowedMethods: [String!]!
   "Whether device authentication is enabled"
@@ -11937,6 +11946,8 @@ func (ec *executionContext) childFields_AuthSettings(ctx context.Context, field 
 	switch field.Name {
 	case "authEnabled":
 		return ec.fieldContext_AuthSettings_authEnabled(ctx, field)
+	case "allowRegistration":
+		return ec.fieldContext_AuthSettings_allowRegistration(ctx, field)
 	case "allowedMethods":
 		return ec.fieldContext_AuthSettings_allowedMethods(ctx, field)
 	case "deviceAuthEnabled":
@@ -18689,6 +18700,29 @@ func (ec *executionContext) _AuthSettings_authEnabled(ctx context.Context, field
 	)
 }
 func (ec *executionContext) fieldContext_AuthSettings_authEnabled(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("AuthSettings", field, false, false, "Boolean")
+}
+
+func (ec *executionContext) _AuthSettings_allowRegistration(ctx context.Context, field graphql.CollectedField, obj *AuthSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_AuthSettings_allowRegistration(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.AllowRegistration, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
+			return ec.marshalNBoolean2bool(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_AuthSettings_allowRegistration(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("AuthSettings", field, false, false, "Boolean")
 }
 
@@ -51937,6 +51971,11 @@ func (ec *executionContext) _AuthSettings(ctx context.Context, sel ast.Selection
 			out.Values[i] = graphql.MarshalString("AuthSettings")
 		case "authEnabled":
 			out.Values[i] = ec._AuthSettings_authEnabled(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "allowRegistration":
+			out.Values[i] = ec._AuthSettings_allowRegistration(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}

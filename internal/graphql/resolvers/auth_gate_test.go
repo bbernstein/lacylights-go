@@ -783,7 +783,7 @@ func TestAuthGate_NestedFieldsArePinned(t *testing.T) {
 	t.Run("pre_auth", func(t *testing.T) {
 		assert.Equal(t, []string{
 			"AuthPayload: accessToken expiresAt refreshToken user",
-			"AuthSettings: allowedMethods authEnabled deviceAuthEnabled passwordMinLength requireEmailVerification sessionDurationHours",
+			"AuthSettings: allowRegistration allowedMethods authEnabled deviceAuthEnabled passwordMinLength requireEmailVerification sessionDurationHours",
 			"AuthUser: createdAt email emailVerified groups id isActive lastLoginAt name permissions phone phoneVerified role updatedAt",
 			"BuildInfo: buildTime gitCommit version",
 			"Device: approvedAt approvedBy createdAt defaultRole defaultUser fingerprint groups id isAuthorized lastIPAddress lastSeenAt name permissions status updatedAt",
