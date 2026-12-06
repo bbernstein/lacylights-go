@@ -113,3 +113,36 @@ func TestServerSettings_AuthOn_AdminFadeRateSaved_Integration(t *testing.T) {
 	require.NoError(t, s.db.First(&setting, "key = ?", "fade_update_rate_hz").Error)
 	assert.Equal(t, "120", setting.Value, "the admin's fade rate must be saved")
 }
+
+// updateFadeRateSettingMutation builds an updateSetting call for the fade rate key.
+func updateFadeRateSettingMutation(value string) string {
+	return `mutation { updateSetting(input: {key: "fade_update_rate_hz", value: "` + value + `"}) { key value } }`
+}
+
+func TestServerSettings_AuthOn_AdminUpdateSettingFadeRateInvalidRefused_Integration(t *testing.T) {
+	s := startAuthGateServer(t)
+	login, err := s.auth.Login(context.Background(), authGateAdminEmail, authGateAdminPassword, nil, nil)
+	require.NoError(t, err)
+
+	for _, value := range []string{"0", "abc"} {
+		body := postSettingsMutation(t, s, login.AccessToken, updateFadeRateSettingMutation(value))
+
+		var res settingsAdminResponse
+		require.NoError(t, json.Unmarshal([]byte(body), &res), body)
+		assert.Len(t, res.Errors, 1, "value %q must be refused: %s", value, body)
+		assertFadeRateNotSaved(t, s)
+	}
+}
+
+func TestServerSettings_AuthOn_AdminUpdateSettingFadeRateSavedInPlainForm_Integration(t *testing.T) {
+	s := startAuthGateServer(t)
+	login, err := s.auth.Login(context.Background(), authGateAdminEmail, authGateAdminPassword, nil, nil)
+	require.NoError(t, err)
+
+	body := postSettingsMutation(t, s, login.AccessToken, updateFadeRateSettingMutation("+45"))
+
+	assert.JSONEq(t, `{"data":{"updateSetting":{"key":"fade_update_rate_hz","value":"45"}}}`, body)
+	var setting models.Setting
+	require.NoError(t, s.db.First(&setting, "key = ?", "fade_update_rate_hz").Error)
+	assert.Equal(t, "45", setting.Value)
+}

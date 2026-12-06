@@ -208,3 +208,32 @@ func TestLoadFadeUpdateRate_InvalidSavedValueNotSeededOver(t *testing.T) {
 	}
 	assertSavedFadeRate(t, repo, "0")
 }
+
+func TestLoadFadeUpdateRate_SavedValueBeatsDifferentEnvWithWarning(t *testing.T) {
+	logs := captureArtNetLog(t)
+	t.Setenv("FADE_UPDATE_RATE", "120")
+	repo := newSettingRepo(t, map[string]string{modulator.FadeUpdateRateSettingKey: "60"})
+
+	got := loadFadeUpdateRate(context.Background(), 120, repo)
+
+	if got != 60 {
+		t.Errorf("rate = %d, want 60", got)
+	}
+	assertLogContains(t, logs, "FADE_UPDATE_RATE=120 is ignored")
+	assertSavedFadeRate(t, repo, "60")
+}
+
+func TestLoadFadeUpdateRate_NoIgnoredWarningWhenEnvUnsetOrSame(t *testing.T) {
+	logs := captureArtNetLog(t)
+	repo := newSettingRepo(t, map[string]string{modulator.FadeUpdateRateSettingKey: "45"})
+
+	// Env var not set: the configured 60 is just the default.
+	loadFadeUpdateRate(context.Background(), 60, repo)
+	// Env var set to the same value as the saved row.
+	t.Setenv("FADE_UPDATE_RATE", "45")
+	loadFadeUpdateRate(context.Background(), 45, repo)
+
+	if strings.Contains(logs.String(), "is ignored") {
+		t.Errorf("unexpected ignored-env warning; got:\n%s", logs.String())
+	}
+}
