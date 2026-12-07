@@ -278,7 +278,8 @@ func (s *Service) transmitLoop() {
 		case <-s.stopChan:
 			return
 		case <-s.resetTickerChan:
-			// Immediately reset ticker when rate changes (e.g., from ForceImmediateTransmission)
+			// Immediately reset ticker when rate changes (sent by triggerHighRate on
+			// the idle-to-high switch, and by ForceImmediateTransmission)
 			s.mu.RLock()
 			currentRate := s.currentRate
 			s.mu.RUnlock()
@@ -490,12 +491,27 @@ func (s *Service) ClearAllOverrides() {
 }
 
 // triggerHighRate immediately switches to high rate mode.
+// When it switches from idle to high rate, it also wakes transmitLoop, so the
+// next frame goes out at the high rate and not on the slow idle tick (go#171).
+// It must be called with s.mu held.
 func (s *Service) triggerHighRate() {
 	s.lastChangeTime = time.Now()
 	if !s.isInHighRateMode {
 		s.isInHighRateMode = true
 		s.currentRate = s.refreshRateHz
 		log.Printf("📡 DMX transmission: switching to high rate (%dHz) - active fade/transition", s.refreshRateHz)
+		s.signalTickerReset()
+	}
+}
+
+// signalTickerReset asks transmitLoop to rebuild its ticker from currentRate.
+// It is a non-blocking send on resetTickerChan: if a signal is already
+// pending, the loop will pick up the new rate anyway. The send must never
+// block, because callers hold s.mu.
+func (s *Service) signalTickerReset() {
+	select {
+	case s.resetTickerChan <- struct{}{}:
+	default:
 	}
 }
 
@@ -515,10 +531,12 @@ func (s *Service) TriggerChangeDetection() {
 // ForceImmediateTransmission forces an immediate Art-Net transmission.
 // This is used when we need to ensure the first frame of a fade is sent
 // immediately without waiting for the next transmitLoop tick.
+// When the service was idle, triggerHighRate also wakes transmitLoop, so the
+// following frames go out at the high rate.
 func (s *Service) ForceImmediateTransmission() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	wasInIdleMode := !s.isInHighRateMode
 	s.triggerHighRate()
 
 	// Immediately send Art-Net packets for any pending changes
@@ -526,19 +544,6 @@ func (s *Service) ForceImmediateTransmission() {
 	// pending changes (already marked dirty by SetChannelValue, etc.) are transmitted
 	if s.enabled && s.conn != nil && s.isDirty {
 		s.outputDMX()
-	}
-
-	s.mu.Unlock()
-
-	// If we were in idle mode, signal the transmitLoop to reset ticker immediately
-	// This ensures the next frame is sent at 60Hz, not 1Hz
-	if wasInIdleMode {
-		select {
-		case s.resetTickerChan <- struct{}{}:
-			// Signal sent successfully
-		default:
-			// Channel already has a pending signal, no need to send another
-		}
 	}
 }
 
