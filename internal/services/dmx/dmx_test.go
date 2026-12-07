@@ -1477,7 +1477,10 @@ func TestTriggerChangeDetectionNoImmediateTransmission(t *testing.T) {
 	// After that tick detects changes, it switches to high-rate mode
 	svc.SetChannelValue(1, 1, 100)
 	svc.TriggerChangeDetection()
-	time.Sleep(1200 * time.Millisecond) // Wait for idle tick + high-rate mode switch
+	// Decision 49A: the send loop now wakes immediately on a change (no wait for the
+	// next 1Hz idle tick), so a short warm-up is enough. A long one lets the loop
+	// send more of its fast packets before the count window starts.
+	time.Sleep(250 * time.Millisecond) // Wait for the immediate wake + high-rate mode switch
 
 	// Count packets for exactly 1 second
 	startTime := time.Now()
@@ -1566,7 +1569,10 @@ func TestTransmitLoopConsistentTiming(t *testing.T) {
 	// Trigger high-rate mode and wait for it to fully engage
 	svc.SetChannelValue(1, 1, 100)
 	svc.TriggerChangeDetection()
-	time.Sleep(1200 * time.Millisecond) // Wait for idle tick + high-rate mode switch
+	// Decision 49A: the send loop now wakes immediately on a change (no wait for the
+	// next 1Hz idle tick), so a short warm-up is enough. A long one lets the loop
+	// send more of its fast packets before the count window starts.
+	time.Sleep(250 * time.Millisecond) // Wait for the immediate wake + high-rate mode switch
 
 	// Count packets for exactly 1 second
 	startTime := time.Now()
