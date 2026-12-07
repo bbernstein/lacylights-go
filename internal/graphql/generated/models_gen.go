@@ -79,6 +79,8 @@ type AuthPayload struct {
 type AuthSettings struct {
 	// Whether authentication is enabled
 	AuthEnabled bool `json:"authEnabled"`
+	// Whether people can create their own accounts with the register mutation. False when authentication is off or when the server turns sign-up off (AUTH_ALLOW_REGISTRATION). Admins can still create users.
+	AllowRegistration bool `json:"allowRegistration"`
 	// Allowed authentication methods
 	AllowedMethods []string `json:"allowedMethods"`
 	// Whether device authentication is enabled

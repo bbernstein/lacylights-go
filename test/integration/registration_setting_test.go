@@ -16,7 +16,8 @@ import (
 
 // These integration tests send Mutation.register over HTTP as an anonymous
 // caller, against a real SQLite database with auth on, with self sign-up
-// (AUTH_ALLOW_REGISTRATION) on and off.
+// (AUTH_ALLOW_REGISTRATION) on and off. They also check that an anonymous
+// caller can read authSettings.allowRegistration in both cases.
 
 const registerNewUserMutation = `mutation { register(input: {email: "new@example.com", password: "password123"}) { accessToken } }`
 
@@ -97,4 +98,55 @@ func TestRegister_SignUpOnByDefault_Integration(t *testing.T) {
 	require.NotNil(t, res.Data.Register)
 	assert.NotEmpty(t, res.Data.Register.AccessToken)
 	assert.Equal(t, usersBefore+1, s.rowCount(t, &models.User{}))
+}
+
+// authSettingsAnonymously reads authSettings { authEnabled allowRegistration }
+// over HTTP with no token.
+func (s *authGateServer) authSettingsAnonymously(t *testing.T) (authEnabled, allowRegistration bool) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"query": `{ authSettings { authEnabled allowRegistration } }`})
+	require.NoError(t, err)
+	req, err := http.NewRequest(http.MethodPost, s.url, bytes.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	res, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	require.NoError(t, err)
+	defer func() { _ = res.Body.Close() }()
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	var out struct {
+		Data struct {
+			AuthSettings *struct {
+				AuthEnabled       bool `json:"authEnabled"`
+				AllowRegistration bool `json:"allowRegistration"`
+			} `json:"authSettings"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&out))
+	require.Empty(t, out.Errors)
+	require.NotNil(t, out.Data.AuthSettings)
+	return out.Data.AuthSettings.AuthEnabled, out.Data.AuthSettings.AllowRegistration
+}
+
+func TestAuthSettings_AllowRegistration_Anonymous_Integration(t *testing.T) {
+	t.Run("sign-up on by default", func(t *testing.T) {
+		s := startAuthGateServer(t)
+
+		authEnabled, allowRegistration := s.authSettingsAnonymously(t)
+
+		assert.True(t, authEnabled, "authEnabled")
+		assert.True(t, allowRegistration, "allowRegistration")
+	})
+
+	t.Run("sign-up off", func(t *testing.T) {
+		s := startAuthGateServerWith(t, func(c *auth.Config) { c.RegistrationDisabled = true })
+
+		authEnabled, allowRegistration := s.authSettingsAnonymously(t)
+
+		assert.True(t, authEnabled, "authEnabled")
+		assert.False(t, allowRegistration, "allowRegistration")
+	})
 }

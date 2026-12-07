@@ -119,9 +119,8 @@ func (s *Service) IsDeviceAuthEnabled() bool {
 // (AUTH_ALLOW_REGISTRATION). Like IsDeviceAuthEnabled, it does not look at
 // whether auth is on: when auth is off, Register fails with ErrAuthDisabled
 // no matter what this returns, so callers must also check IsEnabled.
-// No server code calls it yet. It is kept for the planned follow-up that
-// lets the login screen read the setting (authSettings.allowRegistration),
-// which reports IsEnabled() && IsRegistrationAllowed().
+// getAuthSettings uses it for authSettings.allowRegistration, which reports
+// IsEnabled() && IsRegistrationAllowed().
 func (s *Service) IsRegistrationAllowed() bool {
 	return !s.registrationDisabled
 }

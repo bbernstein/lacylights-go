@@ -81,3 +81,67 @@ func TestRegisterMutation_DefaultOpen_Anonymous(t *testing.T) {
 	assert.NotEmpty(t, data.Register.AccessToken)
 	assert.Equal(t, int64(1), countModelRows(t, r, &models.User{}), "users")
 }
+
+func TestAuthSettings_AllowRegistration(t *testing.T) {
+	newService := func(t *testing.T, r *Resolver, enabled, registrationDisabled bool) *auth.Service {
+		t.Helper()
+		svc, err := auth.NewService(auth.Config{
+			DB:                   r.db,
+			JWTSecret:            "test-secret-key-at-least-32-bytes",
+			JWTIssuer:            "test",
+			JWTAccessTokenTTL:    15 * time.Minute,
+			JWTRefreshTokenTTL:   7 * 24 * time.Hour,
+			SessionDurationHours: 168,
+			CacheMaxSize:         1000,
+			CacheTTL:             5 * time.Minute,
+			PasswordMinLength:    8,
+			Enabled:              enabled,
+			RegistrationDisabled: registrationDisabled,
+		})
+		require.NoError(t, err)
+		return svc
+	}
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, r *Resolver)
+		want  bool
+	}{
+		{"auth off, no service", func(*testing.T, *Resolver) {}, false},
+		{"service present, auth off", func(t *testing.T, r *Resolver) {
+			r.SetAuthService(newService(t, r, false, false))
+		}, false},
+		{"auth on, sign-up on by default", func(t *testing.T, r *Resolver) {
+			r.SetAuthService(newService(t, r, true, false))
+		}, true},
+		{"auth on, sign-up off", func(t *testing.T, r *Resolver) {
+			r.SetAuthService(newService(t, r, true, true))
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, r, cleanup := testSetup(t)
+			t.Cleanup(cleanup)
+			require.NoError(t, r.db.AutoMigrate(&models.AuthSetting{}))
+			tt.setup(t, r)
+
+			settings, err := r.getAuthSettings(context.Background())
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, settings.AllowRegistration)
+		})
+	}
+}
+
+func TestAuthSettings_AllowRegistration_ReadableAnonymously(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		srv, _ := newRegistrationGateServer(t, disabled)
+
+		res := postGraphQL(t, srv, context.Background(), `{authSettings{allowRegistration}}`)
+
+		assert.Empty(t, res.Errors, "registrationDisabled=%v body: %s", disabled, res.Body)
+		want, err := json.Marshal(map[string]any{"authSettings": map[string]any{"allowRegistration": !disabled}})
+		require.NoError(t, err)
+		assert.JSONEq(t, string(want), string(res.Data), "registrationDisabled=%v", disabled)
+	}
+}

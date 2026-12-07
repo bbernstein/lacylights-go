@@ -512,6 +512,8 @@ Global authentication settings.
 type AuthSettings {
   "Whether authentication is enabled"
   authEnabled: Boolean!
+  "Whether people can create their own accounts with the register mutation. False when authentication is off or when the server turns sign-up off (AUTH_ALLOW_REGISTRATION). Admins can still create users."
+  allowRegistration: Boolean!
   "Allowed authentication methods"
   allowedMethods: [String!]!
   "Whether device authentication is enabled"
