@@ -223,3 +223,34 @@ func TestApplySavedArtNetSettings_EnvEnabledSavedDisabledStaysOff(t *testing.T) 
 		t.Errorf("GetBroadcastAddress() = %q, want %q", got, "127.0.0.1")
 	}
 }
+
+// Output saved as off must stay off even when the first connection fails at
+// start-up, which starts a retry loop (go#156).
+func TestApplySavedArtNetSettings_SavedDisabledStopsStartupRetry(t *testing.T) {
+	_, port := listenLoopback(t)
+	s := dmx.NewService(dmx.Config{
+		Enabled:       true,
+		BroadcastAddr: "999.999.999.999",
+		Port:          port,
+		RetryInterval: 20 * time.Millisecond,
+		MaxRetries:    100000,
+	})
+	t.Cleanup(s.Stop)
+	logs := captureArtNetLog(t)
+	if err := s.Initialize(); err == nil {
+		t.Fatal("Initialize() returned no error, want the connection error")
+	}
+
+	applySavedArtNetSettings(context.Background(), true, newSettingRepo(t, map[string]string{"artnet_enabled": "false"}), s)
+
+	if s.IsEnabled() {
+		t.Error("expected output to stay off")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(logs.String(), "retry loop stopped") {
+		if time.Now().After(deadline) {
+			t.Fatal("the start-up retry loop kept running after output was turned off")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

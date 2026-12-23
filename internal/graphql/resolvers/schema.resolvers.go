@@ -4525,6 +4525,8 @@ func (r *mutationResolver) UpdateFadeUpdateRate(ctx context.Context, rateHz int)
 // - With fadeTime > 0: Uses FadeEngine.FadeToBlack() for a gradual, smooth transition
 // - Without fadeTime: Uses DMXService.FadeToBlack() for an instant blackout
 // The mutation returns immediately; fade completion happens asynchronously.
+// Output reports as off at once, but the DMX service keeps sending until the
+// fade ends, then sends a final blackout and closes the connection.
 func (r *mutationResolver) SetArtNetEnabled(ctx context.Context, enabled bool, fadeTime *float64) (*generated.ArtNetStatus, error) {
 	// Host-wide setting: admin only when auth is on.
 	if err := r.requireAdmin(ctx); err != nil {
@@ -4538,20 +4540,21 @@ func (r *mutationResolver) SetArtNetEnabled(ctx context.Context, enabled bool, f
 
 	if !enabled {
 		// Fade to black first if fadeTime is provided
+		var outputFade time.Duration
 		if fadeTime != nil && *fadeTime > 0 {
 			// Use FadeEngine for gradual fade - this happens asynchronously
 			duration := time.Duration(*fadeTime * float64(time.Second))
 			r.FadeEngine.FadeToBlack(duration, "")
-			// Don't block - let fade complete asynchronously
-			// Disable ArtNet immediately; channels will fade to black via FadeEngine
+			// Don't block - let fade complete asynchronously. The margin lets the
+			// engine's last frames go out before output stops.
+			outputFade = duration + 100*time.Millisecond
 		} else {
 			// Instant blackout using DMXService (sets all channels to 0 immediately)
 			r.DMXService.FadeToBlack()
 		}
 
-		// Disable ArtNet transmission immediately
-		// This stops packet transmission; fade may still be in progress for visual effect
-		r.DMXService.DisableArtNet()
+		// Turn output off once the fade is over, leaving the lights dark
+		r.DMXService.BlackoutAndDisableArtNet(outputFade)
 
 		// Clear any active look tracking
 		r.DMXService.ClearActiveLook()

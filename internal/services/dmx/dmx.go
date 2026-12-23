@@ -74,6 +74,13 @@ type Service struct {
 	retryStopChan        chan struct{}  // Signal to stop retry loop
 	retryInProgress      bool           // Flag to track if retry is active
 
+	// disableTimer is set while output is being turned off with a fade: enabled
+	// is already false, but the socket stays open and frames are still sent
+	// until the timer closes it. disableRequest numbers the requests, so a timer
+	// that fired late cannot close output for a newer one.
+	disableTimer   *time.Timer
+	disableRequest uint64
+
 	// Retry configuration (for testability)
 	retryInterval time.Duration
 	maxRetries    int
@@ -225,6 +232,9 @@ func NewService(cfg Config) *Service {
 }
 
 // Initialize starts the DMX service and Art-Net transmission.
+// The transmit loop always starts. If the first connection fails (e.g., network
+// not ready), Initialize returns the error, but the service is running and a
+// background retry loop keeps trying to connect.
 func (s *Service) Initialize() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -233,16 +243,23 @@ func (s *Service) Initialize() error {
 		return nil
 	}
 
+	// Start the transmission loop even if connecting fails below: it sends
+	// nothing without a connection and picks one up when a retry succeeds.
+	s.running = true
+	go s.transmitLoop()
+
 	if s.enabled {
 		// Create UDP socket for Art-Net broadcast
 		addr, err := net.ResolveUDPAddr("udp4", s.broadcastAddr+":"+strconv.Itoa(s.port))
 		if err != nil {
+			s.startRetryLoopLocked(s.broadcastAddr)
 			return err
 		}
 		s.addr = addr
 
 		conn, err := net.DialUDP("udp4", nil, addr)
 		if err != nil {
+			s.startRetryLoopLocked(s.broadcastAddr)
 			return err
 		}
 		s.conn = conn
@@ -254,10 +271,6 @@ func (s *Service) Initialize() error {
 	} else {
 		log.Printf("🎭 DMX Service initialized with %d universes (simulation mode)", len(s.universes))
 	}
-
-	// Start the transmission loop
-	s.running = true
-	go s.transmitLoop()
 
 	return nil
 }
@@ -343,7 +356,8 @@ func (s *Service) processTransmission() {
 	// High-rate mode: transmit at 60Hz for smooth fades/transitions
 	// Idle mode: transmit at 1Hz for keep-alive
 	// This ensures DMX output stays fresh and responsive
-	if s.enabled && s.conn != nil {
+	// While output is being turned off with a fade, keep sending its frames.
+	if (s.enabled || s.disableTimer != nil) && s.conn != nil {
 		s.outputDMX()
 	}
 }
@@ -722,21 +736,21 @@ func (s *Service) Stop() {
 		return
 	}
 
-	// Stop any active retry loop
+	// Stop any active retry loop and any pending turn-off
 	s.stopRetryLoopLocked()
+	s.cancelPendingDisableLocked()
 
 	// Signal the transmission loop to stop
 	close(s.stopChan)
 	s.running = false
 
-	// Send final blackout packet
-	if s.enabled && s.conn != nil {
+	// Send final blackout packet. The socket can be open with enabled false:
+	// that is a turn-off whose fade has not ended yet.
+	if s.conn != nil {
 		for universe := range s.universes {
 			s.universes[universe] = make([]byte, UniverseSize) // All zeros
-			s.sequence++
-			packet := artnet.BuildDMXPacket(universe, s.universes[universe], s.sequence)
-			_, _ = s.conn.Write(packet)
 		}
+		s.sendBlackoutLocked()
 
 		_ = s.conn.Close()
 		s.conn = nil
@@ -769,6 +783,10 @@ func (s *Service) reloadBroadcastAddressLocked(newAddress string) error {
 		log.Printf("📡 Art-Net broadcast address set to %s; output stays off because ARTNET_ENABLED=false", newAddress)
 		return nil
 	}
+
+	// Output is wanted again, so a turn-off still waiting for its fade must not
+	// close the new connection.
+	s.cancelPendingDisableLocked()
 
 	wasEnabled := s.enabled
 	log.Printf("🔄 Reloading Art-Net broadcast address from %s to %s (was enabled: %v)", s.broadcastAddr, newAddress, wasEnabled)
@@ -947,12 +965,72 @@ func (s *Service) retryLoop() {
 	}
 }
 
-// DisableArtNet disables Art-Net output and closes the connection.
+// DisableArtNet disables Art-Net output and closes the connection at once,
+// without sending anything. It is for start-up, when output was saved as off.
+// Use BlackoutAndDisableArtNet to turn off output that may have lights on.
 // The broadcast address is preserved so it can be displayed in status
 // and used when re-enabling without needing to reload from settings.
 func (s *Service) DisableArtNet() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	s.disableLocked()
+}
+
+// BlackoutAndDisableArtNet turns Art-Net output off and leaves the lights dark:
+// it sends an all-zero frame for every universe right before it closes the
+// connection, because many Art-Net nodes hold the last frame they received.
+//
+// With fadeTime > 0 it returns at once and IsEnabled reports false, but frames
+// are still sent for that long, so a fade the caller has started reaches the
+// lights. Turning output on again before then cancels the turn-off.
+func (s *Service) BlackoutAndDisableArtNet(fadeTime time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if fadeTime <= 0 || s.conn == nil {
+		s.sendBlackoutLocked()
+		s.disableLocked()
+		return
+	}
+
+	s.cancelPendingDisableLocked()
+	s.enabled = false
+	request := s.disableRequest
+	s.disableTimer = time.AfterFunc(fadeTime, func() { s.finishDisable(request) })
+	log.Printf("🔌 Art-Net output turning off after a %v fade", fadeTime)
+}
+
+// finishDisable ends the turn-off that BlackoutAndDisableArtNet started with a
+// fade, unless a newer request replaced or cancelled it.
+func (s *Service) finishDisable(request uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.disableTimer == nil || request != s.disableRequest {
+		return
+	}
+	s.sendBlackoutLocked()
+	s.disableLocked()
+}
+
+// cancelPendingDisableLocked cancels a turn-off that is waiting for its fade.
+// Must be called with mutex held.
+func (s *Service) cancelPendingDisableLocked() {
+	if s.disableTimer != nil {
+		s.disableTimer.Stop()
+		s.disableTimer = nil
+	}
+	s.disableRequest++
+}
+
+// disableLocked turns output off and closes the connection. It also stops the
+// retry loop, which would otherwise turn output back on when it connects.
+// Must be called with mutex held.
+func (s *Service) disableLocked() {
+	s.cancelPendingDisableLocked()
+	s.stopRetryLoopLocked()
+	s.pendingBroadcastAddr = ""
 
 	if s.conn != nil {
 		_ = s.conn.Close()
@@ -961,4 +1039,20 @@ func (s *Service) DisableArtNet() {
 	s.enabled = false
 	// Note: broadcastAddr is intentionally preserved for status display and re-enabling
 	log.Printf("🔌 Art-Net output disabled")
+}
+
+// sendBlackoutLocked sends an all-zero frame for every universe, whatever the
+// channel values and overrides are. It does nothing without a connection.
+// Must be called with mutex held.
+func (s *Service) sendBlackoutLocked() {
+	if s.conn == nil {
+		return
+	}
+	zeros := make([]byte, UniverseSize)
+	for universe := range s.universes {
+		s.sequence++
+		if _, err := s.conn.Write(artnet.BuildDMXPacket(universe, zeros, s.sequence)); err != nil {
+			log.Printf("Art-Net blackout send error for universe %d: %v", universe, err)
+		}
+	}
 }
