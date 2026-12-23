@@ -786,6 +786,7 @@ func (s *Service) reloadBroadcastAddressLocked(newAddress string) error {
 
 	// Output is wanted again, so a turn-off still waiting for its fade must not
 	// close the new connection.
+	turnOffPending := s.disableTimer != nil
 	s.cancelPendingDisableLocked()
 
 	wasEnabled := s.enabled
@@ -794,31 +795,26 @@ func (s *Service) reloadBroadcastAddressLocked(newAddress string) error {
 	// Stop any existing retry loop since we're trying a new address
 	s.stopRetryLoopLocked()
 
-	// Close existing connection
-	if s.conn != nil {
-		_ = s.conn.Close()
-		s.conn = nil
-	}
-
 	// Update address
 	s.broadcastAddr = newAddress
 
-	// Create new connection
-	addr, err := net.ResolveUDPAddr("udp4", s.broadcastAddr+":"+strconv.Itoa(s.port))
+	// Connect to the new address before closing the old connection
+	addr, conn, err := s.dialLocked(newAddress)
+	if err != nil && turnOffPending {
+		// Nothing more will be sent, so finish the turn-off: don't leave the
+		// lights part way through the fade.
+		s.sendBlackoutLocked()
+	}
+	if s.conn != nil {
+		_ = s.conn.Close()
+	}
+	s.conn = conn
 	if err != nil {
 		// Start retry loop for this address
 		s.startRetryLoopLocked(newAddress)
 		return err
 	}
 	s.addr = addr
-
-	conn, err := net.DialUDP("udp4", nil, addr)
-	if err != nil {
-		// Start retry loop for this address
-		s.startRetryLoopLocked(newAddress)
-		return err
-	}
-	s.conn = conn
 
 	// Clear pending address since we connected successfully
 	s.pendingBroadcastAddr = ""
@@ -831,6 +827,20 @@ func (s *Service) reloadBroadcastAddressLocked(newAddress string) error {
 		log.Printf("✅ Art-Net broadcast address updated to %s:%d", s.broadcastAddr, s.port)
 	}
 	return nil
+}
+
+// dialLocked opens a UDP socket to the address on the service's port.
+// Must be called with mutex held.
+func (s *Service) dialLocked(address string) (*net.UDPAddr, *net.UDPConn, error) {
+	addr, err := net.ResolveUDPAddr("udp4", address+":"+strconv.Itoa(s.port))
+	if err != nil {
+		return nil, nil, err
+	}
+	conn, err := net.DialUDP("udp4", nil, addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	return addr, conn, nil
 }
 
 // startRetryLoopLocked starts a background retry loop for connecting to the broadcast address.

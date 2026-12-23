@@ -1,6 +1,7 @@
 package dmx
 
 import (
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -293,5 +294,54 @@ func TestStop_DuringTheFadeSendsTheFinalBlackout(t *testing.T) {
 	values := readChannelOne(t, listener, 200*time.Millisecond)
 	if len(values) == 0 || values[len(values)-1] != 0 {
 		t.Errorf("channel 1 values = %v, want the last frame to be 0", values)
+	}
+}
+
+// Connecting to a new address cancels the turn-off. If that fails during the
+// fade, the lights must not be left part way down.
+func TestReload_FailsDuringTheFade_LeavesTheLightsDark(t *testing.T) {
+	listener, port := listenLoopback(t)
+	s, err := startedService(t, "127.0.0.1", port)
+	if err != nil {
+		t.Fatalf("Initialize() error: %v", err)
+	}
+	s.SetChannelValue(1, 1, 200)
+	s.BlackoutAndDisableArtNet(time.Hour)
+
+	if err := s.ReloadBroadcastAddress(badTestAddr); err == nil {
+		t.Fatal("ReloadBroadcastAddress() returned no error, want the connection error")
+	}
+
+	if s.IsEnabled() || hasConn(s) {
+		t.Error("expected output to be off and the old socket closed")
+	}
+	if !isRetrying(s) {
+		t.Error("expected a retry loop for the new address")
+	}
+	values := readChannelOne(t, listener, 200*time.Millisecond)
+	if len(values) == 0 || values[len(values)-1] != 0 {
+		t.Errorf("channel 1 values = %v, want the last frame to be 0", values)
+	}
+}
+
+// Every reload replaces the socket, so the old one must be closed or it leaks.
+func TestReload_ClosesTheOldSocket(t *testing.T) {
+	for name, addr := range map[string]string{"connects": "127.0.0.1", "fails": badTestAddr} {
+		t.Run(name, func(t *testing.T) {
+			_, port := listenLoopback(t)
+			s, err := startedService(t, "127.0.0.1", port)
+			if err != nil {
+				t.Fatalf("Initialize() error: %v", err)
+			}
+			s.mu.RLock()
+			old := s.conn
+			s.mu.RUnlock()
+
+			_ = s.ReloadBroadcastAddress(addr)
+
+			if err := old.Close(); !errors.Is(err, net.ErrClosed) {
+				t.Errorf("closing the old socket again: err = %v, want net.ErrClosed", err)
+			}
+		})
 	}
 }
