@@ -87,7 +87,7 @@ func main() {
 	dmxService := dmx.NewService(newDMXConfig(cfg))
 	if err := dmxService.Initialize(); err != nil {
 		log.Printf("Warning: DMX service initialization failed: %v", err)
-		// Continue anyway - DMX may be disabled or broadcast address unavailable
+		// Continue anyway - the DMX service is running and keeps retrying the connection
 	}
 
 	// Check ArtNet settings from database

@@ -59,6 +59,18 @@ func startAuthGateServer(t *testing.T) *authGateServer {
 // can change the auth config before the service is built.
 func startAuthGateServerWith(t *testing.T, configure func(*auth.Config)) *authGateServer {
 	t.Helper()
+	dmxCfg := dmx.DefaultConfig()
+	dmxCfg.Enabled = false
+	// Loopback only: this service is never initialized, so nothing is sent.
+	dmxCfg.BroadcastAddr = "127.0.0.1"
+	dmxService := dmx.NewService(dmxCfg)
+	return startAuthGateServerOn(t, configure, dmxService, modulator.NewEngine(dmxService, 60))
+}
+
+// startAuthGateServerOn is startAuthGateServerWith on the given DMX service and
+// fade engine. It stops the DMX service when the test ends.
+func startAuthGateServerOn(t *testing.T, configure func(*auth.Config), dmxService *dmx.Service, fadeEngine *modulator.Engine) *authGateServer {
+	t.Helper()
 	db := testsupport.OpenMemoryDBWithFK(t, sqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
@@ -89,13 +101,7 @@ func startAuthGateServerWith(t *testing.T, configure func(*auth.Config)) *authGa
 	require.NoError(t, err)
 	require.NoError(t, svc.EnsureDefaultAdmin(context.Background(), authGateAdminEmail, authGateAdminPassword))
 
-	dmxCfg := dmx.DefaultConfig()
-	dmxCfg.Enabled = false
-	// Loopback only: this service is never initialized, so nothing is sent.
-	dmxCfg.BroadcastAddr = "127.0.0.1"
-	dmxService := dmx.NewService(dmxCfg)
 	t.Cleanup(dmxService.Stop)
-	fadeEngine := modulator.NewEngine(dmxService, 60)
 	resolver := resolvers.NewResolver(db, dmxService, fadeEngine,
 		playback.NewService(db, dmxService, fadeEngine), t.TempDir())
 	resolver.SetAuthService(svc)
