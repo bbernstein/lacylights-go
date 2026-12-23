@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/bbernstein/lacylights-go/internal/database/models"
@@ -214,5 +215,40 @@ func TestLookRepository_UpdateAndReplaceFixtureValues(t *testing.T) {
 	values2, _ := repo.GetFixtureValues(ctx, look.ID)
 	if len(values2) != 0 {
 		t.Errorf("expected 0 values, got %d", len(values2))
+	}
+}
+
+func TestLookRepository_FindNamesByProjectID(t *testing.T) {
+	testDB, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	repo := NewLookRepository(testDB.DB)
+	projRepo := NewProjectRepository(testDB.DB)
+
+	mine := &models.Project{Name: "Mine"}
+	other := &models.Project{Name: "Other"}
+	for _, p := range []*models.Project{mine, other} {
+		if err := projRepo.Create(ctx, p); err != nil {
+			t.Fatalf("project: %v", err)
+		}
+	}
+	for _, look := range []*models.Look{
+		{ProjectID: mine.ID, Name: "Evening"},
+		{ProjectID: mine.ID, Name: "Morning"},
+		{ProjectID: other.ID, Name: "Night"},
+	} {
+		if err := repo.Create(ctx, look); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+	}
+
+	names, err := repo.FindNamesByProjectID(ctx, mine.ID)
+	if err != nil {
+		t.Fatalf("FindNamesByProjectID: %v", err)
+	}
+	slices.Sort(names)
+	if want := []string{"Evening", "Morning"}; !slices.Equal(names, want) {
+		t.Errorf("names = %q, want %q", names, want)
 	}
 }

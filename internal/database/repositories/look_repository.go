@@ -48,6 +48,16 @@ func (r *LookRepository) FindByProjectID(ctx context.Context, projectID string) 
 	return looks, result.Error
 }
 
+// FindNamesByProjectID returns only the names of a project's looks.
+func (r *LookRepository) FindNamesByProjectID(ctx context.Context, projectID string) ([]string, error) {
+	var names []string
+	result := r.db.WithContext(ctx).
+		Model(&models.Look{}).
+		Where("project_id = ?", projectID).
+		Pluck("name", &names)
+	return names, result.Error
+}
+
 // FindByID returns a look by ID.
 func (r *LookRepository) FindByID(ctx context.Context, id string) (*models.Look, error) {
 	var look models.Look
