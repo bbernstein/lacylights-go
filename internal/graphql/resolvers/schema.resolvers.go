@@ -2001,7 +2001,7 @@ func (r *mutationResolver) DuplicateLook(ctx context.Context, id string) (*model
 	// Number the copy after the other looks in the same project
 	names, err := r.LookRepo.FindNamesByProjectID(ctx, original.ProjectID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("find look names: %w", err)
 	}
 	newName := nextCopyName(original.Name, names)
 
