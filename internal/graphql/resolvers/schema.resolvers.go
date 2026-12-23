@@ -4545,9 +4545,8 @@ func (r *mutationResolver) SetArtNetEnabled(ctx context.Context, enabled bool, f
 			// Use FadeEngine for gradual fade - this happens asynchronously
 			duration := time.Duration(*fadeTime * float64(time.Second))
 			r.FadeEngine.FadeToBlack(duration, "")
-			// Don't block - let fade complete asynchronously. The margin lets the
-			// engine's last frames go out before output stops.
-			outputFade = duration + 100*time.Millisecond
+			// Don't block - let fade complete asynchronously
+			outputFade = duration + artNetOffFadeMargin
 		} else {
 			// Instant blackout using DMXService (sets all channels to 0 immediately)
 			r.DMXService.FadeToBlack()

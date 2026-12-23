@@ -210,7 +210,9 @@ func TestBlackoutAndDisable_KeepsSendingUntilTheFadeEnds(t *testing.T) {
 	if !hasConn(s) {
 		t.Fatal("socket closed before the fade ended")
 	}
-	s.SetChannelValue(1, 1, 90) // a frame of the fade
+	// Whatever changes during the fade is still sent: a frame of the fade, or a
+	// look someone activates. Output goes dark when the fade ends either way.
+	s.SetChannelValue(1, 1, 90)
 
 	waitUntil(t, "socket closes after the fade", func() bool { return !hasConn(s) })
 
