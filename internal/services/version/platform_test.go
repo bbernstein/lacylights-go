@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -129,7 +130,12 @@ type platformEnv struct {
 	sudoExit    int
 	pollsBefore int    // ActiveState queries that report "active"
 	installs    string // written to the platform version file when the unit ends
-	onSleep     func()
+
+	scheduled     bool   // systemd-run succeeded and the unit has not ended
+	idleState     string // ActiveState of both units when nothing is scheduled
+	systemctlExit int
+	waitDeadlines []time.Time // context deadlines of systemctl calls while scheduled
+	onSleep       func()
 }
 
 func newPlatformEnv(t *testing.T) *platformEnv {
@@ -269,11 +275,29 @@ func (env *platformEnv) command(ctx context.Context, name string, args ...string
 		out = "v0.2.24\nv0.2.23\n"
 	case base == "sudo":
 		code = env.sudoExit
+		env.scheduled = code == 0
+		if env.scheduled {
+			env.idleState = "" // systemd-run only succeeds once the old unit is gone
+		}
 	case base == "systemctl":
-		if env.pollsBefore > 0 {
-			env.pollsBefore--
-			out = "ActiveState=active\n"
-		} else {
+		code = env.systemctlExit
+		switch {
+		case code != 0:
+		case !env.scheduled:
+			state := env.idleState
+			if state == "" {
+				state = "inactive"
+			}
+			out = "ActiveState=" + state + "\n"
+		default:
+			deadline, _ := ctx.Deadline()
+			env.waitDeadlines = append(env.waitDeadlines, deadline)
+			if env.pollsBefore > 0 {
+				env.pollsBefore--
+				out = "ActiveState=active\n"
+				break
+			}
+			env.scheduled = false
 			out = "ActiveState=inactive\n"
 			if env.installs != "" {
 				_ = os.WriteFile(platformVersionPath, []byte(env.installs+"\n"), 0o644)
@@ -599,6 +623,7 @@ func TestUpdatePlatform_BootstrapFailures(t *testing.T) {
 		{"symlink", entry(repos, &tarEntry{name: repos, body: "/etc/passwd", typeflag: tar.TypeSymlink}), "update-repos.sh"},
 		{"empty script", entry(repos, &tarEntry{name: repos}), "update-repos.sh"},
 		{"no shebang", entry(runner, &tarEntry{name: runner, body: "echo hi\n"}), "run-update.sh"},
+		{"oversized script", entry(repos, &tarEntry{name: repos, body: "#!" + strings.Repeat("x", maxScriptSize-1)}), "larger than"},
 		{"nested path only", entry(repos, &tarEntry{name: "./other/scripts/update-repos.sh", body: newRepos}), "update-repos.sh"},
 		{"second install fails", failRename("update-repos.sh"), "disk full"},
 		{"last install fails", failRename("run-update.sh"), "disk full"},
@@ -662,8 +687,8 @@ func TestUpdatePlatform_Wait(t *testing.T) {
 		env.pollsBefore = 3
 		start := env.clock
 		result := env.update("lacylights-rpi", "0.2.24")
-		if !result.Success || result.Message != "Platform updated to 0.2.24" {
-			t.Fatalf("got %+v", result)
+		if !result.Success || result.Message != "" {
+			t.Fatalf("got %+v, want success with no message", result)
 		}
 		if waited := env.clock.Sub(start); waited != 3*time.Second {
 			t.Errorf("waited %v", waited)
@@ -682,9 +707,17 @@ func TestUpdatePlatform_Wait(t *testing.T) {
 		env := setup()
 		env.write(platformNoticePath, "nginx config was edited by hand\n")
 		result := env.update("lacylights-rpi", "v0.2.24")
-		want := "Platform updated to v0.2.24. nginx config was edited by hand"
+		want := "nginx config was edited by hand"
 		if !result.Success || result.Message != want {
 			t.Errorf("got %+v, want message %q", result, want)
+		}
+	})
+
+	t.Run("blank notice is no message", func(t *testing.T) {
+		env := setup()
+		env.write(platformNoticePath, " \n")
+		if result := env.update("lacylights-rpi", "v0.2.24"); !result.Success || result.Message != "" {
+			t.Errorf("got %+v", result)
 		}
 	})
 
@@ -718,8 +751,8 @@ func TestUpdatePlatform_Wait(t *testing.T) {
 		if result.Success || !strings.Contains(result.Error, "schedule") {
 			t.Errorf("got %+v", result)
 		}
-		if calls := env.callsWithPrefix("systemctl"); len(calls) != 0 {
-			t.Errorf("waited for a unit that was never scheduled: %v", calls)
+		if last := env.calls[len(env.calls)-1]; !strings.HasPrefix(last, "sudo") {
+			t.Errorf("waited for a unit that was never scheduled: %v", env.calls)
 		}
 	})
 }
@@ -777,8 +810,8 @@ func TestUpdateAll_Platform(t *testing.T) {
 			case strings.HasPrefix(c, "update-repos.sh|update|"):
 				steps = append(steps, "fe")
 			case strings.HasPrefix(c, "systemctl"):
-				if len(steps) == 0 || steps[len(steps)-1] != "wait" {
-					steps = append(steps, "wait")
+				if len(steps) == 0 || steps[len(steps)-1] != "units" {
+					steps = append(steps, "units")
 				}
 			case strings.HasPrefix(c, "sudo") && strings.Contains(c, "|lacylights-rpi|"):
 				steps = append(steps, "platform")
@@ -786,7 +819,7 @@ func TestUpdateAll_Platform(t *testing.T) {
 				steps = append(steps, "go")
 			}
 		}
-		if want := []string{"fe", "platform", "wait", "go"}; !reflect.DeepEqual(steps, want) {
+		if want := []string{"fe", "units", "platform", "units", "go"}; !reflect.DeepEqual(steps, want) {
 			t.Errorf("steps = %v, want %v", steps, want)
 		}
 	})
@@ -853,5 +886,168 @@ func TestUpdate_OnlyOneAtATime(t *testing.T) {
 	}
 	if result := env.update("lacylights-go", ""); !result.Success {
 		t.Errorf("after the first finished: %+v", result)
+	}
+}
+
+func TestUpdatePlatform_ScriptAtSizeLimit(t *testing.T) {
+	env := newPlatformEnv(t)
+	const repos = "./scripts/update-repos.sh"
+	body := "#!" + strings.Repeat("x", maxScriptSize-2)
+	env.publish("0.2.23", buildArchive(t, withEntry(repos, &tarEntry{name: repos, body: body})))
+	if result := env.update("lacylights-rpi", "v0.2.23"); !result.Success {
+		t.Fatalf("got %+v", result.Error)
+	}
+}
+
+func assertStillRunning(t *testing.T, result *UpdateResult) {
+	t.Helper()
+	if result.Success || !strings.Contains(result.Error, "still running") {
+		t.Errorf("%s: got %+v, want a still running error", result.Repository, result)
+	}
+}
+
+func TestUpdateAll_TwiceWhileThePlatformIsStillRunning(t *testing.T) {
+	env := newPlatformEnv(t)
+	env.pollsBefore = 1000
+	for i := 0; i < 2; i++ {
+		results, err := env.svc.UpdateAllRepositories()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(results) != 3 {
+			t.Fatalf("got %d results", len(results))
+		}
+		assertStillRunning(t, results[2])
+		if i == 1 {
+			assertStillRunning(t, results[1])
+		}
+	}
+	if calls := env.callsWithPrefix("sudo"); len(calls) != 1 {
+		t.Errorf("sudo calls = %v", calls)
+	}
+}
+
+func TestUpdate_WhileAUnitIsNotInactive(t *testing.T) {
+	for _, state := range []string{"active", "activating", "deactivating"} {
+		for _, repo := range []string{"lacylights-go", "lacylights-rpi"} {
+			env := newPlatformEnv(t)
+			env.idleState = state
+			before := env.snapshot()
+			assertStillRunning(t, env.update(repo, "v0.2.23"))
+			if calls := env.callsWithPrefix("sudo"); len(calls) != 0 {
+				t.Errorf("%s %s: scheduled %v", repo, state, calls)
+			}
+			if !reflect.DeepEqual(env.snapshot(), before) {
+				t.Errorf("%s %s: scripts changed", repo, state)
+			}
+		}
+	}
+}
+
+func TestUpdate_ServiceActiveWithTimerGone(t *testing.T) {
+	env := newPlatformEnv(t)
+	command := env.svc.command
+	env.svc.command = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if name == "systemctl" && strings.HasSuffix(args[len(args)-1], ".service") {
+			return exec.CommandContext(ctx, "/bin/echo", "ActiveState=active")
+		}
+		return command(ctx, name, args...)
+	}
+	assertStillRunning(t, env.update("lacylights-go", ""))
+}
+
+func TestUpdate_FailedUnit(t *testing.T) {
+	const hint = "restarting the Pi clears it"
+
+	t.Run("is not running", func(t *testing.T) {
+		for _, repo := range []string{"lacylights-go", "lacylights-rpi"} {
+			env := newPlatformEnv(t)
+			env.idleState = "failed"
+			if result := env.update(repo, "v0.2.23"); !result.Success {
+				t.Errorf("%s: got %+v", repo, result)
+			}
+		}
+	})
+
+	t.Run("is explained when scheduling the platform fails", func(t *testing.T) {
+		env := newPlatformEnv(t)
+		env.idleState, env.sudoExit = "failed", 1
+		result := env.update("lacylights-rpi", "v0.2.23")
+		if result.Success || !strings.Contains(result.Error, hint) {
+			t.Errorf("got %+v", result)
+		}
+	})
+
+	t.Run("is not mentioned otherwise", func(t *testing.T) {
+		env := newPlatformEnv(t)
+		env.sudoExit = 1
+		if result := env.update("lacylights-rpi", "v0.2.23"); strings.Contains(result.Error, hint) {
+			t.Errorf("got %+v", result)
+		}
+	})
+}
+
+func captureLog(t *testing.T) *bytes.Buffer {
+	var buf bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	return &buf
+}
+
+func TestUpdate_SystemctlFails(t *testing.T) {
+	t.Run("does not block the backend update", func(t *testing.T) {
+		env := newPlatformEnv(t)
+		env.systemctlExit = 1
+		logged := captureLog(t)
+		if result := env.update("lacylights-go", ""); !result.Success {
+			t.Errorf("got %+v", result)
+		}
+		if !strings.Contains(logged.String(), "failed to read the state of lacylights-self-update.timer") {
+			t.Errorf("not logged: %s", logged)
+		}
+	})
+
+	t.Run("is logged once per wait", func(t *testing.T) {
+		env := newPlatformEnv(t)
+		env.systemctlExit = 1
+		logged := captureLog(t)
+		if result := env.update("lacylights-rpi", "v0.2.23"); result.Success {
+			t.Errorf("got %+v", result)
+		}
+		// once for the check before scheduling, once for the wait
+		if n := strings.Count(logged.String(), "failed to read the state"); n != 2 {
+			t.Errorf("logged %d times:\n%s", n, logged)
+		}
+	})
+}
+
+func TestUpdatePlatform_WaitDeadlineBoundsSystemctl(t *testing.T) {
+	env := newPlatformEnv(t)
+	env.pollsBefore = 2
+	env.svc.waitTimeout = 5 * time.Second
+	start := time.Now()
+	if result := env.update("lacylights-rpi", "v0.2.23"); !result.Success {
+		t.Fatalf("got %+v", result)
+	}
+	if len(env.waitDeadlines) == 0 {
+		t.Fatal("no systemctl calls while waiting")
+	}
+	for _, deadline := range env.waitDeadlines {
+		if deadline.IsZero() || deadline.After(start.Add(6*time.Second)) {
+			t.Errorf("deadline %v is not bounded by the wait", deadline.Sub(start))
+		}
+	}
+}
+
+func TestUpdate_OtherComponentsDoNotLookUpThePlatform(t *testing.T) {
+	env := newPlatformEnv(t)
+	for _, repo := range []string{"lacylights-fe", "lacylights-go"} {
+		if result := env.update(repo, ""); !result.Success {
+			t.Errorf("%s: %+v", repo, result)
+		}
+	}
+	if len(env.requests) != 0 {
+		t.Errorf("requests = %v", env.requests)
 	}
 }

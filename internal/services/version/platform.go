@@ -39,9 +39,11 @@ const (
 	// platformSupportMarker is a line in run-update.sh when it accepts the platform.
 	platformSupportMarker = "# supports: lacylights-rpi"
 
-	updateUnitName = "lacylights-self-update"
+	updateUnitName     = "lacylights-self-update"
+	updateStillRunning = "an update is still running; try again when it has finished"
 
 	maxPlatformDownload     = 20 << 20
+	maxScriptSize           = 1 << 20
 	platformDownloadTimeout = 30 * time.Second
 	platformLatestTimeout   = 10 * time.Second
 	systemCommandTimeout    = 30 * time.Second
@@ -247,8 +249,11 @@ func readBootstrapScripts(archive []byte) (map[string][]byte, error) {
 		if header.Typeflag != tar.TypeReg {
 			return nil, fmt.Errorf("release package: %s is not a regular file", name)
 		}
-		if scripts[name], err = io.ReadAll(reader); err != nil {
+		if scripts[name], err = io.ReadAll(io.LimitReader(reader, maxScriptSize+1)); err != nil {
 			return nil, fmt.Errorf("invalid release archive: %w", err)
+		}
+		if len(scripts[name]) > maxScriptSize {
+			return nil, fmt.Errorf("release package: %s is larger than %d bytes", name, maxScriptSize)
 		}
 	}
 	for _, name := range bootstrapScripts {
@@ -342,6 +347,13 @@ func stageFile(dir, name string, content []byte, mode fs.FileMode) (string, erro
 func (s *Service) updatePlatform(targetVersion, previousVersion string) *UpdateResult {
 	result := &UpdateResult{Repository: platformRepository, PreviousVersion: previousVersion}
 
+	running, failed := s.checkUpdateUnit()
+	if running {
+		result.stillRunning = true
+		result.Error = updateStillRunning
+		return result
+	}
+
 	supported, err := platformScriptsSupported()
 	if err == nil && !supported {
 		log.Printf("Installing platform update scripts from release %s", targetVersion)
@@ -361,6 +373,9 @@ func (s *Service) updatePlatform(targetVersion, previousVersion string) *UpdateR
 	if err != nil {
 		log.Printf("Failed to schedule platform update: %v\nFull output: %s", err, output)
 		result.Error = fmt.Sprintf("Failed to schedule update: %v", err)
+		if failed {
+			result.Error += ". An earlier update is left in a failed state; restarting the Pi clears it."
+		}
 		return result
 	}
 
@@ -378,20 +393,69 @@ func (s *Service) updatePlatform(targetVersion, previousVersion string) *UpdateR
 
 	result.Success = true
 	result.NewVersion = targetVersion
-	result.Message = "Platform updated to " + targetVersion
+	// Message is only the notice: the page stays open to show a non-empty one
 	if notice, err := os.ReadFile(platformNoticePath); err == nil {
-		if text := strings.TrimSpace(string(notice)); text != "" {
-			result.Message += ". " + text
-		}
+		result.Message = strings.TrimSpace(string(notice))
 	}
 	return result
 }
 
+// updateUnitStates returns the ActiveState of the update timer and service.
+func (s *Service) updateUnitStates(ctx context.Context) ([]string, error) {
+	var states []string
+	for _, unit := range []string{updateUnitName + ".timer", updateUnitName + ".service"} {
+		callCtx, cancel := context.WithTimeout(ctx, systemCommandTimeout)
+		output, err := s.command(callCtx, "systemctl", "show", "-p", "ActiveState", unit).Output()
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("failed to read the state of %s: %w", unit, err)
+		}
+		state := strings.TrimPrefix(strings.TrimSpace(string(output)), "ActiveState=")
+		states = append(states, state)
+		// Enough for the wait, which only asks whether everything is inactive
+		if state != "inactive" && state != "failed" {
+			break
+		}
+	}
+	return states, nil
+}
+
+// checkUpdateUnit reports whether an earlier update still holds the unit name,
+// and whether one is left in a failed state. If systemctl itself fails, neither
+// is reported, so that it never blocks an update: systemd-run has the last word.
+func (s *Service) checkUpdateUnit() (running, failed bool) {
+	states, err := s.updateUnitStates(context.Background())
+	if err != nil {
+		log.Printf("Failed to check for a running update: %v", err)
+		return false, false
+	}
+	for _, state := range states {
+		switch state {
+		case "inactive":
+		case "failed":
+			failed = true
+		default:
+			running = true
+		}
+	}
+	return running, failed
+}
+
 // waitForUpdateUnit waits until the timer and its service are both gone.
 func (s *Service) waitForUpdateUnit() bool {
+	// Bounds the systemctl calls too, so a hung one cannot extend the wait
+	ctx, cancel := context.WithTimeout(context.Background(), s.waitTimeout)
+	defer cancel()
+
 	deadline := s.now().Add(s.waitTimeout)
+	logged := false
 	for {
-		if s.unitInactive(updateUnitName+".timer") && s.unitInactive(updateUnitName+".service") {
+		states, err := s.updateUnitStates(ctx)
+		if err != nil && !logged {
+			log.Printf("While waiting for the update: %v", err)
+			logged = true
+		}
+		if err == nil && !slices.ContainsFunc(states, func(state string) bool { return state != "inactive" }) {
 			return true
 		}
 		if !s.now().Before(deadline) {
@@ -399,11 +463,4 @@ func (s *Service) waitForUpdateUnit() bool {
 		}
 		s.sleep(s.pollInterval)
 	}
-}
-
-func (s *Service) unitInactive(unit string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), systemCommandTimeout)
-	defer cancel()
-	output, err := s.command(ctx, "systemctl", "show", "-p", "ActiveState", unit).Output()
-	return err == nil && strings.TrimSpace(string(output)) == "ActiveState=inactive"
 }

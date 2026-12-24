@@ -274,6 +274,12 @@ type repoVersionInfo struct {
 
 // GetSystemVersions returns version information for all repositories
 func (s *Service) GetSystemVersions() (*SystemVersionInfo, error) {
+	return s.systemVersions(true)
+}
+
+// systemVersions is GetSystemVersions; lookupPlatform says whether to ask the
+// distribution server when the installed scripts do not report the platform.
+func (s *Service) systemVersions(lookupPlatform bool) (*SystemVersionInfo, error) {
 	if !s.IsSupported() {
 		return &SystemVersionInfo{
 			Repositories:               []*RepositoryVersion{},
@@ -306,7 +312,10 @@ func (s *Service) GetSystemVersions() (*SystemVersionInfo, error) {
 		if repoName == platformRepository {
 			available = platformUpdateAvailable
 			if !exists {
-				v = repoVersionInfo{Installed: "unknown", Latest: s.latestPlatformVersion()}
+				v = repoVersionInfo{Installed: "unknown", Latest: "unknown"}
+				if lookupPlatform {
+					v.Latest = s.latestPlatformVersion()
+				}
 			}
 		} else if !exists {
 			log.Printf("Warning: repository %s not found in version data", repoName)
@@ -427,7 +436,7 @@ func (s *Service) updateRepository(repository string, version *string) (*UpdateR
 	}
 
 	// Get current version before update
-	info, err := s.GetSystemVersions()
+	info, err := s.systemVersions(repository == platformRepository)
 	if err != nil {
 		return &UpdateResult{
 			Success:    false,
@@ -497,6 +506,17 @@ func (s *Service) updateRepository(repository string, version *string) (*UpdateR
 		// The run-update.sh script handles logging internally.
 		args := selfUpdateArgs(repository, targetVersion)
 
+		// An earlier update still holding the unit would make systemd-run
+		// fail after this has already reported success
+		if running, _ := s.checkUpdateUnit(); running {
+			return &UpdateResult{
+				Success:         false,
+				Repository:      repository,
+				PreviousVersion: previousVersion,
+				Error:           updateStillRunning,
+			}, nil
+		}
+
 		cmd = s.command(context.Background(), "sudo", args...)
 
 		// Capture stdout and stderr for debugging
@@ -558,7 +578,7 @@ func (s *Service) updateRepository(repository string, version *string) (*UpdateR
 	}
 
 	// Get new version after update
-	infoAfter, err := s.GetSystemVersions()
+	infoAfter, err := s.systemVersions(false)
 	if err != nil {
 		return &UpdateResult{
 			Success:         true,
@@ -603,7 +623,9 @@ func (s *Service) UpdateAllRepositories() ([]*UpdateResult, error) {
 	}
 	defer s.updating.Unlock()
 
-	// Update installed repositories in order: frontend first, then backend
+	// Update installed repositories in order: frontend first, then the Raspberry
+	// Pi platform, then backend. The platform and backend share an update unit,
+	// so the platform must have finished before the backend is scheduled.
 	// This ensures that if backend (self) update is triggered, other updates complete first
 	// The backend update uses systemd-run with delay to avoid connection issues
 	var results []*UpdateResult
@@ -615,7 +637,7 @@ func (s *Service) UpdateAllRepositories() ([]*UpdateResult, error) {
 		if repo == "lacylights-go" && platformStillRunning {
 			results = append(results, &UpdateResult{
 				Repository: repo,
-				Error:      "Not started: the platform update is still running. Update again when it has finished.",
+				Error:      "Not started: " + updateStillRunning,
 			})
 			continue
 		}
