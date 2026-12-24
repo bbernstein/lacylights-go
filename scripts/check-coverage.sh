@@ -40,7 +40,7 @@ get_threshold() {
         "cmd/server") echo 37 ;;  # Server startup, helper functions covered; auth init code untested
         "internal/services/gdtf") echo 90 ;;  # GDTF archive/XML/mapping/import with synthetic fixtures
         "internal/services/ofl") echo 36 ;;  # OFL fixture library, bundle operations conditional
-        "internal/services/version") echo 32 ;;  # Version info retrieval
+        "internal/services/version") echo 91 ;;  # Version info and in-app updates, with faked commands and dist server
         "internal/graphql/resolvers") echo 21 ;;  # Auto-generated + auth resolvers; coverage via integration tests
         *) echo "" ;;
     esac
