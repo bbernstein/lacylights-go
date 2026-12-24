@@ -628,6 +628,8 @@ func TestUpdatePlatform_BootstrapFailures(t *testing.T) {
 		{"empty script", entry(repos, &tarEntry{name: repos}), "update-repos.sh"},
 		{"no shebang", entry(runner, &tarEntry{name: runner, body: "echo hi\n"}), "run-update.sh"},
 		{"oversized script", entry(repos, &tarEntry{name: repos, body: "#!" + strings.Repeat("x", maxScriptSize-1)}), "larger than"},
+		{"run-update without the marker", entry(runner, &tarEntry{name: runner, body: oldRunUpdate}), "does not support"},
+		{"marker only inside a line", entry(runner, &tarEntry{name: runner, body: "#!/bin/bash\necho '# supports: lacylights-rpi'\n"}), "does not support"},
 		{"nested path only", entry(repos, &tarEntry{name: "./other/scripts/update-repos.sh", body: newRepos}), "update-repos.sh"},
 		{"second install fails", failRename("update-repos.sh"), "disk full"},
 		{"last install fails", failRename("run-update.sh"), "disk full"},
@@ -1133,4 +1135,103 @@ func TestUpdatePlatform_VersionAlreadyRecorded(t *testing.T) {
 		}
 		succeeded(t, env.update("lacylights-rpi", "v0.2.24"))
 	})
+}
+
+func TestUpdatePlatform_WaitEndsAfterTheInstall(t *testing.T) {
+	const notice = "nginx config was edited by hand"
+	// installs while waiting, without the unit ever being seen to end
+	setup := func(t *testing.T) *platformEnv {
+		env := newPlatformEnv(t)
+		env.write(platformNoticePath, notice+"\n")
+		env.installs = ""
+		env.onSleep = func() { env.replaceVersionFile("v0.2.23") }
+		return env
+	}
+	updateAll := func(t *testing.T, env *platformEnv) {
+		t.Helper()
+		results, err := env.svc.UpdateAllRepositories()
+		if err != nil || len(results) != 3 {
+			t.Fatalf("got %v, %v", results, err)
+		}
+		platform, backend := results[1], results[2]
+		if !platform.Success || platform.Message != notice || platform.stillRunning || platform.NewVersion != "v0.2.23" {
+			t.Errorf("platform: got %+v", platform)
+		}
+		if !backend.Success {
+			t.Errorf("backend: got %+v", backend)
+		}
+		if calls := env.callsWithPrefix("sudo"); len(calls) != 2 {
+			t.Errorf("sudo calls = %v", calls)
+		}
+	}
+
+	t.Run("timeout", func(t *testing.T) {
+		env := setup(t)
+		env.pollsBefore = 61 // every poll of the wait; gone by the backend's check
+		updateAll(t, env)
+	})
+
+	t.Run("systemctl fails throughout", func(t *testing.T) {
+		env := setup(t)
+		env.systemctlExit = 1
+		updateAll(t, env)
+	})
+
+	t.Run("timeout without a new version file", func(t *testing.T) {
+		env := newPlatformEnv(t)
+		env.write(platformVersionPath, "v0.2.23\n")
+		env.write(platformNoticePath, notice+"\n")
+		env.pollsBefore = 1000
+		results, err := env.svc.UpdateAllRepositories()
+		if err != nil || len(results) != 3 {
+			t.Fatalf("got %v, %v", results, err)
+		}
+		platform := results[1]
+		if platform.Success || platform.Message != "" || !platform.stillRunning ||
+			!strings.Contains(platform.Error, "did not finish in time") {
+			t.Errorf("platform: got %+v", platform)
+		}
+		assertStillRunning(t, results[2])
+		if calls := env.callsWithPrefix("sudo"); len(calls) != 1 {
+			t.Errorf("sudo calls = %v", calls)
+		}
+	})
+}
+
+// The wait's own context has expired in real time by the time of the last poll.
+func TestUpdatePlatform_LastPollIsNotCutShort(t *testing.T) {
+	env := newPlatformEnv(t)
+	env.write(runUpdateScriptPath, newRunUpdate)
+	env.versions["lacylights-rpi"] = repoVersionInfo{Installed: "v0.2.22", Latest: "v0.2.23"}
+	env.svc.waitTimeout, env.svc.pollInterval = 200*time.Millisecond, 200*time.Millisecond
+	env.onSleep = func() { time.Sleep(300 * time.Millisecond) }
+	env.pollsBefore = 1
+	env.installs = ""
+	result := env.update("lacylights-rpi", "v0.2.23")
+	if result.stillRunning || !strings.Contains(result.Error, "The platform update failed") {
+		t.Errorf("got %+v, want the unit to be seen as gone", result)
+	}
+}
+
+func TestUpdatePlatform_FailedRestoreLeavesNoTempFile(t *testing.T) {
+	env := newPlatformEnv(t)
+	env.write(filepath.Join(env.scripts, "update-platform.sh"), "#!/bin/bash\n# old platform\n")
+	renames := 0
+	env.svc.rename = func(oldPath, newPath string) error {
+		if renames++; renames > 1 {
+			return errors.New("disk full")
+		}
+		return os.Rename(oldPath, newPath)
+	}
+	if result := env.update("lacylights-rpi", "v0.2.23"); result.Success {
+		t.Fatalf("got %+v", result)
+	}
+	if renames != 3 {
+		t.Fatalf("renames = %d, want the install, the failure and the restore", renames)
+	}
+	for name := range env.snapshot() {
+		if strings.Contains(name, ".tmp-") {
+			t.Errorf("left behind: %s", name)
+		}
+	}
 }

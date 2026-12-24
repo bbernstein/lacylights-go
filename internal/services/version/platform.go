@@ -47,6 +47,7 @@ const (
 	platformDownloadTimeout = 30 * time.Second
 	platformLatestTimeout   = 10 * time.Second
 	systemCommandTimeout    = 30 * time.Second
+	lastPollTimeout         = 5 * time.Second
 )
 
 // bootstrapScripts are installed in this order. run-update.sh is last because it
@@ -116,7 +117,12 @@ func platformScriptsSupported() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return slices.Contains(strings.Split(string(content), "\n"), platformSupportMarker), nil
+	return hasSupportMarker(content), nil
+}
+
+// hasSupportMarker reports whether a run-update.sh has the marker as a line.
+func hasSupportMarker(runUpdate []byte) bool {
+	return slices.Contains(strings.Split(string(runUpdate), "\n"), platformSupportMarker)
 }
 
 func checkDistURL(u *url.URL) error {
@@ -261,6 +267,10 @@ func readBootstrapScripts(archive []byte) (map[string][]byte, error) {
 			return nil, fmt.Errorf("release package has no usable scripts/%s", name)
 		}
 	}
+	// Without it the working scripts would be replaced, and again on each retry
+	if !hasSupportMarker(scripts["run-update.sh"]) {
+		return nil, fmt.Errorf("release package: scripts/run-update.sh does not support %s", platformRepository)
+	}
 	return scripts, nil
 }
 
@@ -315,7 +325,9 @@ func (s *Service) installScripts(dir string, scripts map[string][]byte) error {
 			}
 			temp, restoreErr := stageFile(dir, done, old.content, old.mode)
 			if restoreErr == nil {
-				restoreErr = s.rename(temp, dest)
+				if restoreErr = s.rename(temp, dest); restoreErr != nil {
+					_ = os.Remove(temp)
+				}
 			}
 			if restoreErr != nil {
 				log.Printf("Failed to restore %s: %v", dest, restoreErr)
@@ -384,19 +396,15 @@ func (s *Service) updatePlatform(targetVersion, previousVersion string) *UpdateR
 		return result
 	}
 
-	if !s.waitForUpdateUnit() {
-		result.stillRunning = true
-		result.Error = "The platform update did not finish in time; see " + UpdateLogPath
-		return result
-	}
-
-	// "Different", not "newer": a Pi has no reliable clock
-	after, afterErr := os.Stat(platformVersionPath)
-	replaced := afterErr == nil && (errors.Is(beforeErr, fs.ErrNotExist) ||
-		beforeErr == nil && (!os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime())))
-
-	installed, err := os.ReadFile(platformVersionPath)
-	if !replaced || err != nil || strings.TrimPrefix(strings.TrimSpace(string(installed)), "v") != strings.TrimPrefix(targetVersion, "v") {
+	// The install is checked even if the unit was never seen to go away, as
+	// when systemctl keeps failing
+	finished := s.waitForUpdateUnit()
+	if !platformInstalled(before, beforeErr, targetVersion) {
+		if !finished {
+			result.stillRunning = true
+			result.Error = "The platform update did not finish in time; see " + UpdateLogPath
+			return result
+		}
 		result.Error = "The platform update failed; see " + UpdateLogPath
 		return result
 	}
@@ -408,6 +416,21 @@ func (s *Service) updatePlatform(targetVersion, previousVersion string) *UpdateR
 		result.Message = strings.TrimSpace(string(notice))
 	}
 	return result
+}
+
+// platformInstalled reports whether this run installed targetVersion, given
+// the version file's state from before it. The version must be recorded and the
+// file replaced: "different", not "newer", as a Pi has no reliable clock.
+func platformInstalled(before fs.FileInfo, beforeErr error, targetVersion string) bool {
+	after, err := os.Stat(platformVersionPath)
+	if err != nil {
+		return false
+	}
+	replaced := errors.Is(beforeErr, fs.ErrNotExist) ||
+		beforeErr == nil && (!os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()))
+	installed, err := os.ReadFile(platformVersionPath)
+	return replaced && err == nil &&
+		strings.TrimPrefix(strings.TrimSpace(string(installed)), "v") == strings.TrimPrefix(targetVersion, "v")
 }
 
 // updateUnitStates returns the ActiveState of the update timer and service.
@@ -453,14 +476,22 @@ func (s *Service) checkUpdateUnit() (running, failed bool) {
 
 // waitForUpdateUnit waits until the timer and its service are both gone.
 func (s *Service) waitForUpdateUnit() bool {
-	// Bounds the systemctl calls too, so a hung one cannot extend the wait
+	// Bounds the systemctl calls too, so a hung one cannot extend the wait.
+	// The last poll, made when this has expired, gets lastPollTimeout of its
+	// own so it is not cut short: the total stays within the sum of the two.
 	ctx, cancel := context.WithTimeout(context.Background(), s.waitTimeout)
 	defer cancel()
 
 	deadline := s.now().Add(s.waitTimeout)
 	logged := false
 	for {
-		states, err := s.updateUnitStates(ctx)
+		last := !s.now().Before(deadline)
+		pollCtx, cancelPoll := ctx, context.CancelFunc(func() {})
+		if last {
+			pollCtx, cancelPoll = context.WithTimeout(context.Background(), lastPollTimeout)
+		}
+		states, err := s.updateUnitStates(pollCtx)
+		cancelPoll()
 		if err != nil && !logged {
 			log.Printf("While waiting for the update: %v", err)
 			logged = true
@@ -468,7 +499,7 @@ func (s *Service) waitForUpdateUnit() bool {
 		if err == nil && !slices.ContainsFunc(states, func(state string) bool { return state != "inactive" }) {
 			return true
 		}
-		if !s.now().Before(deadline) {
+		if last {
 			return false
 		}
 		s.sleep(s.pollInterval)
