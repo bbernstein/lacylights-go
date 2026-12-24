@@ -130,6 +130,7 @@ type platformEnv struct {
 	sudoExit    int
 	pollsBefore int    // ActiveState queries that report "active"
 	installs    string // written to the platform version file when the unit ends
+	onUnitEnd   func() // replaces the writing of installs
 
 	scheduled     bool   // systemd-run succeeded and the unit has not ended
 	idleState     string // ActiveState of both units when nothing is scheduled
@@ -299,8 +300,11 @@ func (env *platformEnv) command(ctx context.Context, name string, args ...string
 			}
 			env.scheduled = false
 			out = "ActiveState=inactive\n"
-			if env.installs != "" {
-				_ = os.WriteFile(platformVersionPath, []byte(env.installs+"\n"), 0o644)
+			switch {
+			case env.onUnitEnd != nil:
+				env.onUnitEnd()
+			case env.installs != "":
+				env.replaceVersionFile(env.installs)
 			}
 		}
 	}
@@ -1050,4 +1054,83 @@ func TestUpdate_OtherComponentsDoNotLookUpThePlatform(t *testing.T) {
 	if len(env.requests) != 0 {
 		t.Errorf("requests = %v", env.requests)
 	}
+}
+
+// replaceVersionFile writes the version file as update-platform.sh does.
+func (env *platformEnv) replaceVersionFile(version string) {
+	temp := platformVersionPath + ".tmp"
+	env.write(temp, version+"\n")
+	if err := os.Rename(temp, platformVersionPath); err != nil {
+		env.t.Error(err)
+	}
+}
+
+func TestUpdatePlatform_VersionAlreadyRecorded(t *testing.T) {
+	const notice = "nginx config was edited by hand"
+	recorded := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	setup := func(t *testing.T) *platformEnv {
+		env := newPlatformEnv(t)
+		env.write(runUpdateScriptPath, newRunUpdate)
+		env.write(platformVersionPath, "v0.2.24\n")
+		env.write(platformNoticePath, notice+"\n")
+		env.installs = "v0.2.24"
+		if err := os.Chtimes(platformVersionPath, recorded, recorded); err != nil {
+			t.Fatal(err)
+		}
+		return env
+	}
+	chtimes := func(t *testing.T, when time.Time) {
+		if err := os.Chtimes(platformVersionPath, when, when); err != nil {
+			t.Error(err)
+		}
+	}
+	succeeded := func(t *testing.T, result *UpdateResult) {
+		t.Helper()
+		if !result.Success || result.Message != notice {
+			t.Errorf("got %+v, want success with the notice", result)
+		}
+	}
+
+	t.Run("a run that installs nothing fails", func(t *testing.T) {
+		env := setup(t)
+		env.installs = ""
+		result := env.update("lacylights-rpi", "v0.2.24")
+		if result.Success || result.Message != "" || result.NewVersion != "" ||
+			!strings.HasPrefix(result.Error, "The platform update failed; see ") {
+			t.Errorf("got %+v", result)
+		}
+	})
+
+	t.Run("a run that rewrites the same version succeeds", func(t *testing.T) {
+		succeeded(t, setup(t).update("lacylights-rpi", "v0.2.24"))
+	})
+
+	t.Run("a new file with the old time counts", func(t *testing.T) {
+		env := setup(t)
+		env.onUnitEnd = func() {
+			temp := platformVersionPath + ".tmp"
+			env.write(temp, "v0.2.24\n")
+			if err := os.Chtimes(temp, recorded, recorded); err != nil {
+				t.Error(err)
+			}
+			if err := os.Rename(temp, platformVersionPath); err != nil {
+				t.Error(err)
+			}
+		}
+		succeeded(t, env.update("lacylights-rpi", "v0.2.24"))
+	})
+
+	t.Run("an earlier time on the same file counts", func(t *testing.T) {
+		env := setup(t)
+		env.onUnitEnd = func() { chtimes(t, recorded.Add(-time.Hour)) }
+		succeeded(t, env.update("lacylights-rpi", "v0.2.24"))
+	})
+
+	t.Run("first install", func(t *testing.T) {
+		env := setup(t)
+		if err := os.Remove(platformVersionPath); err != nil {
+			t.Fatal(err)
+		}
+		succeeded(t, env.update("lacylights-rpi", "v0.2.24"))
+	})
 }

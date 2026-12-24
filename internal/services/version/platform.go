@@ -365,6 +365,11 @@ func (s *Service) updatePlatform(targetVersion, previousVersion string) *UpdateR
 		return result
 	}
 
+	// The version alone does not show that this run succeeded: the file may
+	// already hold the target, when the platform is current or is redone. Every
+	// successful run replaces the file and a failed one leaves it alone.
+	before, beforeErr := os.Stat(platformVersionPath)
+
 	// Waiting for systemd-run means the timer exists before its state is read.
 	ctx, cancel := context.WithTimeout(context.Background(), systemCommandTimeout)
 	defer cancel()
@@ -385,8 +390,13 @@ func (s *Service) updatePlatform(targetVersion, previousVersion string) *UpdateR
 		return result
 	}
 
+	// "Different", not "newer": a Pi has no reliable clock
+	after, afterErr := os.Stat(platformVersionPath)
+	replaced := afterErr == nil && (errors.Is(beforeErr, fs.ErrNotExist) ||
+		beforeErr == nil && (!os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime())))
+
 	installed, err := os.ReadFile(platformVersionPath)
-	if err != nil || strings.TrimPrefix(strings.TrimSpace(string(installed)), "v") != strings.TrimPrefix(targetVersion, "v") {
+	if !replaced || err != nil || strings.TrimPrefix(strings.TrimSpace(string(installed)), "v") != strings.TrimPrefix(targetVersion, "v") {
 		result.Error = "The platform update failed; see " + UpdateLogPath
 		return result
 	}
